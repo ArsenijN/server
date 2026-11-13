@@ -315,7 +315,7 @@ Needs `./build.sh` + deploy first (TestWeb and the backend).
   Entries with ⚠ act on the first row if you press their main button
 
 ## Added in V0.22.0.37
-- [ ] Footer in Ukrainian: "Умови надання послуг | Політика конфіденційності";
+- [x] Footer in Ukrainian: "Умови надання послуг | Політика конфіденційності";
   switching language updates it
 - [ ] Gallery: "Agreement prompt (preview)" — Agree / Decline only close it
   (Decline shows the new sign-out text, but you stay signed in)
@@ -419,14 +419,14 @@ Needs a backend restart (and `./build.sh` for the locale).
 - [x] …/PozN0W9iDfQK1pJHTLMQwLF1zoCYnBDm (preview off): page with Download
   only, no player
 - [x] Download button saves the file (resumes in a download manager)
-- [ ] `curl -sI https://fluxdrop.me/share/BnxqD9hJ2ee7tb7u5yDgpn87XQQnWvzx`
+- [x] `curl -sI https://fluxdrop.me/share/BnxqD9hJ2ee7tb7u5yDgpn87XQQnWvzx`
   → `application/octet-stream` + `attachment` (file, not page);
   `wget` downloads the file too
 - [ ] An image share and a `.txt` share with preview: shown on the page
 - [ ] Share with "Require account": login first, then the page; Download
   and the player work (token kept on the links)
 - [ ] CDN-embed share: still the raw file in the browser (no page)
-- [ ] Paste the preview-enabled link in Telegram/Discord: shows the title
+- [x] Paste the preview-enabled link in Telegram/Discord: shows the title
   (and the video/image if the app supports og: tags)
 - [ ] Stats for a file share: page opens log "view", Download logs "download"
 
@@ -441,10 +441,12 @@ Needs a backend restart and `./build.sh`.
   details → error shown, typed values kept
 - [x] /report with JavaScript on: sends without reloading, same result; a
   signed-in user's report shows them as reporter in Admin → Reports
-- [ ] Footer "FluxDrop" link on report / share / not-found pages goes to
+- [x] Footer "FluxDrop" link on report / share / not-found pages goes to
   https://fluxdrop.me/ (also with JS off)
 - [ ] Footer "Terms of Service" / "Privacy Policy" → the app opens with that
-  policy shown (logged in and logged out), the address bar loses `?policy=`
+  policy shown (logged in and logged out), the address bar loses `?policy=` - 
+  on first time of loading the page it didn't loaded the policy (Firefox private
+  page test)
 - [x] Paste a folder share link and https://fluxdrop.me in Telegram/Discord:
   title + FluxDrop icon in the preview
 
@@ -457,8 +459,10 @@ Needs a backend restart (adds 4 columns to `shared_links` on start) and
 - [x] Report the test share, Admin → Reports → Disable link: dialog with an
   optional message for the owner; after it, the report shows "link disabled"
   and a "Restore link" button
-- [ ] Open the link (also `curl -I`): 410 page "Посилання вимкнено" (not
-  "revoked by its owner"); a folder link's sub-paths / ZIP / upload don't work
+- [x] Open the link (also `curl -I`): 410 page "Посилання вимкнено" (not
+  "revoked by its owner"); a folder link's sub-paths / ZIP / upload don't work 
+  -- assuming curl also works, didn't tested it and uploads on links, but it 
+  shows that's the link is disabled
 - [x] The test account gets an email in its language: link path, reason,
   your message, how to object, no reporter info
 - [x] Test account → Shared links: red "Вимкнено після скарги" badge and box
@@ -490,7 +494,7 @@ with an email you can read, and once more while signed in as another test accoun
   owner email shows "Коментар оператора: …"; reporter gets "no action"
 - [x] Report card: "Рішення: посилання вимкнено → посилання відновлено"
 - [x] Untick the box → no reporter email; 
-- [ ] an anonymous report with no email
+- [x] an anonymous report with no email
   shows no box, and Resolve / Dismiss on it are one click as before
 - [x] Admin → Users → delete a test user: the confirm is on top of the panel
 
@@ -508,8 +512,17 @@ Needs `./build.sh`, sync and a backend restart. Use a test account.
   trash) → both links are gone from the links manager
 
 ## Added in V0.22.0.53
-- [ ] Trash with several items, scroll down a bit, Restore one: its row
+- [x] Trash with several items, scroll down a bit, Restore one: its row
   dims, then the list updates without flashing a spinner or jumping height;
   the scroll position stays. Same for Delete forever
 - [ ] Restore onto a name that already exists: an error message (not a
   browser alert), the row's buttons work again
+
+## Added in V0.22.0.54
+Needs `./build.sh`, sync and a backend restart.
+- [ ] Trash a folder, create a folder with the same name, Restore: dialog
+  "Назва вже зайнята" with "<name> (2)" filled in → Відновити restores it
+  under that name; the trash list updates, the row is gone
+- [ ] Same for a file `a.txt` → suggests `a (2).txt`
+- [ ] In that dialog type a name that also exists → message, row usable again;
+  Cancel → nothing restored, row usable again

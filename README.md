@@ -1,4 +1,4 @@
-# FluxDrop & server `v0.22.0.53`
+# FluxDrop & server `v0.22.0.54`
 Self-hosted file hosting (FluxDrop) plus the rest of my home server, in one
 repo. Anyone can use it.
 
@@ -100,6 +100,9 @@ repo. Anyone can use it.
 - See [TESTING.md](./TESTING.md) for what still needs checking
 
 **Fixed**
+- Restoring from the Trash onto a name that's already taken no longer just
+  fails with an English error: it offers a free name beside it (e.g.
+  "photos (2)", "backup (2).tar.gz"), which you can edit
 - Restoring or deleting an item in the Trash no longer makes the dialog
   collapse and re-grow; the list updates in place and keeps its scroll
 - Pausing and resuming an upload could skip chunks, so it failed with

@@ -120,7 +120,32 @@ def _trash_list(user_id: int) -> list:
         })
     return items
 
-def _trash_restore(user_id: int, item_id: int) -> str:
+class RestoreConflict(RuntimeError):
+    """Something already exists at the restore target. .suggested is a free
+    name in the same folder ("name (2).ext") the client can offer instead."""
+    def __init__(self, path: str, suggested: str):
+        super().__init__(f'{path!r} already exists')
+        self.path = path
+        self.suggested = suggested
+
+
+def _free_name(dest: str) -> str:
+    """dest with " (2)", " (3)"… before the extension until nothing exists there."""
+    folder, name = os.path.split(dest)
+    stem, ext = os.path.splitext(name)
+    if os.path.isdir(dest) or stem.startswith('.') and not ext:
+        stem, ext = name, ''
+    elif stem.lower().endswith('.tar'):          # x.tar.gz → "x (2).tar.gz"
+        stem, ext = stem[:-4], stem[-4:] + ext
+    n = 2
+    while True:
+        cand = os.path.join(folder, f'{stem} ({n}){ext}')
+        if not os.path.exists(cand):
+            return cand
+        n += 1
+
+
+def _trash_restore(user_id: int, item_id: int, new_name: str | None = None) -> str:
     with _db_connect() as conn:
         row = conn.execute(
             "SELECT original_path, trash_path, is_dir FROM trash_items WHERE id = ? AND user_id = ?",
@@ -136,8 +161,17 @@ def _trash_restore(user_id: int, item_id: int) -> str:
         # own tree via '..' segments.
         if dest != user_root and not dest.startswith(user_root + os.sep):
             raise RuntimeError('Refusing to restore outside your storage area.')
+        if new_name is not None:
+            # Restore next to the original under another name (the original
+            # name is taken). A bare name only — no path separators.
+            new_name = new_name.strip()
+            if (not new_name or new_name in ('.', '..') or '/' in new_name
+                    or '\\' in new_name or '\0' in new_name or len(new_name) > 255):
+                raise RuntimeError('Invalid name.')
+            dest = os.path.join(os.path.dirname(dest), new_name)
+            orig = orig.rstrip('/').rsplit('/', 1)[0] + '/' + new_name
         if os.path.exists(dest):
-            raise RuntimeError(f'Cannot restore: {orig!r} already exists. Rename the existing file first.')
+            raise RestoreConflict(orig, os.path.basename(_free_name(dest)))
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         os.rename(tpath, dest)
         conn.execute('DELETE FROM trash_items WHERE id = ?', (item_id,))

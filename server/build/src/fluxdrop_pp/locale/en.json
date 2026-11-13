@@ -746,5 +746,7 @@
   "shares_missing_hint": "The shared file or folder is no longer at this path, so the link leads nowhere.",
   "shares_filter_broken": "Not working",
   "trash_shares_warning": "{n} share link(s) to this will stop working until you restore it from the trash. Deleting it from the trash removes those links.",
-  "sp_trashed_body": "The owner has moved this file or folder to their trash. If they restore it, this link will work again."
+  "sp_trashed_body": "The owner has moved this file or folder to their trash. If they restore it, this link will work again.",
+  "trash_restore_exists_title": "Name already taken",
+  "trash_restore_exists_msg": "Something named “{path}” already exists. Restore it under another name:"
 }

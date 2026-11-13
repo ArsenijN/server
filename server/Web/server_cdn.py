@@ -164,7 +164,7 @@ from core.upload import MAX_JSON_BODY, UPLOAD_CHUNK_SIZE, UPLOAD_SESSION_TTL, _u
     _cancel_upload_session, compute_and_store_crc32, HashCancelled, dispatch_checksum_job
 from core.shares import _get_share, _get_shares_for_user, _create_share, _update_share, _delete_share, _get_share_stats, _get_share_raw, \
     _is_share_expired, _log_share_access, _parse_expiry
-from core.trash import _trash_size_used, _trash_list, _trash_retention_days, _move_to_trash, _trash_restore, _trash_delete_permanent, \
+from core.trash import _trash_size_used, _trash_list, _trash_retention_days, _move_to_trash, _trash_restore, _trash_delete_permanent, RestoreConflict, \
     _trash_purge_expired, _user_trash_root, trashed_roots, is_in_trash
 from core.net_monitor import _get_net_history_by_day, _net_state_lock, _net_monitor_state, _get_net_outages, _net_monitor_worker, _reconcile_open_outages
 from core.status import _build_status_page, _get_status_history, _get_recent_incidents, _get_message_board, _record_status_snapshot, _dir_cache_get, _dir_cache_get_ex, _probe_tcp, _probe_tls, _fmt_bytes
@@ -5896,9 +5896,22 @@ class AuthHandler(SimpleHTTPRequestHandler):
         user_id = self._check_token_auth()
         if not user_id:
             return self._send_response(401, json.dumps({'error': 'Unauthorized'}))
+        # Optional body {new_name}: restore beside the original under that name
+        new_name = None
         try:
-            orig = _trash_restore(user_id, item_id)
+            length = int(self.headers.get('Content-Length', 0) or 0)
+            if 0 < length <= MAX_JSON_BODY:
+                body = json.loads(self.rfile.read(length))
+                if isinstance(body, dict) and isinstance(body.get('new_name'), str):
+                    new_name = body['new_name']
+        except ValueError:
+            pass
+        try:
+            orig = _trash_restore(user_id, item_id, new_name)
             return self._send_response(200, json.dumps({'message': 'Restored', 'path': orig}))
+        except RestoreConflict as e:
+            return self._send_response(409, json.dumps({
+                'error': str(e), 'code': 'exists', 'path': e.path, 'suggested': e.suggested}))
         except RuntimeError as e:
             return self._send_response(409, json.dumps({'error': str(e)}))
         except Exception as e:

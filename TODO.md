@@ -294,6 +294,25 @@ a lot of files) from `batch_tar_upload.py`
 - [ ] Multithreaded file upload (2+ files processing simultaneously)
 - [ ] Mobile version as an installable app via Chrome (PWA) or as "native"
 Android Material Design one
+- [ ] "Compare a folder" (local ↔ server): pick a folder on the PC, the
+  browser hashes its files and asks the server which of them it already has
+  (by SHA-256, only within the user's own files — never across accounts,
+  that would reveal what others store). Result list: found (where on the
+  server) / not found, and per file or for all: upload to a chosen folder,
+  or leave as is. Notes:
+  - Pre-filter by size first (server returns sizes it has), hash only the
+    size matches — hashing a whole 100 GB folder in the browser is slow
+  - SubtleCrypto can't hash incrementally; big files need a streaming
+    hasher (hash-wasm, ~MB/s per core) in a Web Worker
+  - Server side needs SHA-256 for every file: backfill the missing ones in
+    the integrity scrub, and a lookup index on file_checksums(owner, sha256)
+- [ ] Opt-in "match inside archives": the scrub also indexes archive
+  members (zip/tar/7z: member path, size, SHA-256) into an
+  archive_members table, so "Compare a folder" also says "inside
+  backup.zip → photos/a.jpg". Costs: reads every archive fully once (CPU +
+  disk time, size of the archive), index grows with member count; zip's
+  central directory gives size + CRC32 cheaply as a first pass. Per-user
+  setting, off by default
 
 ### Previews
 - [ ] `.7z`, `.rar` and other archive types for file table previews

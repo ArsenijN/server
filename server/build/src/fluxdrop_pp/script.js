@@ -748,6 +748,7 @@ async function apiCall(endpoint, method = 'GET', body = null, requiresAuth = tru
             }
             const err = new Error(responseData.error || `HTTP error! status: ${response.status}`);
             err.code = responseData.code;   // stable id for translated messages
+            err.data = responseData;        // extra fields (e.g. restore's "suggested" name)
             throw err;
         }
         return responseData;
@@ -5147,14 +5148,38 @@ async function _refreshTrashView({ quiet = false } = {}) {
             const row = btn.closest('.trash-row');
             row?.querySelectorAll('button').forEach(b => { b.disabled = true; });
             if (row) row.style.opacity = '.5';
-            try {
-                await apiCall(`/api/v1/trash/${id}/restore`, 'POST');
-                loadDirectory(currentPath);
-                await _refreshTrashView({ quiet: true });
-            } catch (err) {
+            const unlock = () => {
                 row?.querySelectorAll('button').forEach(b => { b.disabled = false; });
                 if (row) row.style.opacity = '';
-                showMessage(t('trash_restore'), err.message);
+            };
+            const restore = async body => {
+                await apiCall(`/api/v1/trash/${id}/restore`, 'POST', body);
+                loadDirectory(currentPath);
+                await _refreshTrashView({ quiet: true });
+            };
+            try {
+                await restore(null);
+            } catch (err) {
+                if (err.code === 'exists' && err.data?.suggested) {
+                    // The original name is taken — offer a free one beside it
+                    const name = await showPromptModal({
+                        title: t('trash_restore_exists_title'),
+                        label: t('trash_restore_exists_msg', { path: err.data.path }),
+                        defaultValue: err.data.suggested,
+                        confirmLabel: t('trash_restore'),
+                    });
+                    if (name && name.trim()) {
+                        try { await restore({ new_name: name.trim() }); return; }
+                        catch (err2) {
+                            if (err2.message !== 'SESSION_EXPIRED')
+                                showMessage(t('trash_restore'), err2.code === 'exists'
+                                    ? t('trash_restore_exists_msg', { path: err2.data?.path || name }) : err2.message);
+                        }
+                    }
+                } else if (err.message !== 'SESSION_EXPIRED') {
+                    showMessage(t('trash_restore'), err.message);
+                }
+                unlock();
             }
         });
     });

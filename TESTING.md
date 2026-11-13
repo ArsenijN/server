@@ -547,3 +547,14 @@ Needs `./build.sh`. Automated checks against the live site are in
   / Trash / Profile: the dialog covers the tray (dimmed), nothing hidden
   behind it; close the dialog → the tray is back and usable
 - [ ] Phone: the ⬆ upload button sits above the tray but under dialogs
+
+## Added in V0.22.0.57
+Needs `./build.sh`. After deploy, `node tests/prod/ui_firefox.mjs` checks the
+notification part automatically (two uploads → one notification with 12).
+- [ ] Drop two folders one after the other, switch to another window: one
+  notification at the end with the total of both
+- [ ] While they upload, try closing the tab: "leave page?" warning until the
+  very last file is done (also after the first folder has finished)
+- [ ] Queue window (button next to the tray) with a big folder: Ukrainian
+  title "Черга завантаження (очікує: N)", "Очистити чергу" at the top stays
+  visible while scrolling, "Прибрати" per row, "…і ще N" at the end

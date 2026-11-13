@@ -766,6 +766,27 @@ function _requestNotificationPermission() {
     }
 }
 
+// Uploads started close together (several folders dropped one after the
+// other, a file picked while a folder is still going) share one queue, so
+// they finish as one "run": counts add up, and the "done" notification and
+// the leave-page warning go only when the last of them ends.
+const _ulRun = { active: 0, ok: 0, fail: 0 };
+function _uploadRunStart() {
+    _ulRun.active++;
+    window.addEventListener('beforeunload', windowLock);
+}
+function _uploadRunEnd(ok = 0, fail = 0) {
+    _ulRun.ok += ok;
+    _ulRun.fail += fail;
+    if (--_ulRun.active > 0) return;
+    _ulRun.active = 0;
+    const { ok: o, fail: f } = _ulRun;
+    _ulRun.ok = _ulRun.fail = 0;
+    window.removeEventListener('beforeunload', windowLock);
+    if (o + f > 0) _notifyUploadDone(o, f);
+    else _conflictBatchChoice = null;
+}
+
 function _notifyUploadDone(okCount, failCount = 0) {
     _conflictBatchChoice = null;   // "do the same for the rest" ends with the batch
     if (!('Notification' in window) || Notification.permission !== 'granted') return;
@@ -1883,7 +1904,7 @@ function renderFileBrowserView() {
             const ownerType   = 'user';
             const basePath    = currentPath.endsWith('/') ? currentPath : currentPath + '/';
 
-            window.addEventListener('beforeunload', windowLock);
+            // the leave-page warning is added by _uploadRunStart()
             const items = results.map(({ file, rel }) => ({
                 file,
                 destRel: basePath + rel,
@@ -1892,16 +1913,20 @@ function renderFileBrowserView() {
             }));
 
             if (items.length === 1) {
+                _uploadRunStart();
+                let ok = 0, fail = 0;
                 try {
                     await uploadChunked(items[0].file, items[0].destRel, { ownerType });
-                    _notifyUploadDone(1);
+                    ok = 1;
                     showMessage(t('upload_successful'), t('upload_success_msg', { name: items[0].file.name }));
                     loadDirectory(currentPath, { quiet: true });
                 } catch (err) {
-                    if (err.name !== 'PauseSignal' && err.message !== 'Upload cancelled')
+                    if (err.name !== 'PauseSignal' && err.message !== 'Upload cancelled') {
+                        fail = 1;
                         showMessage(t('upload_failed'), err.message || String(err));
+                    }
                 } finally {
-                    window.removeEventListener('beforeunload', windowLock);
+                    _uploadRunEnd(ok, fail);
                 }
             } else {
                 const [first, ...rest] = items;
@@ -1917,10 +1942,7 @@ function renderFileBrowserView() {
                 };
                 refreshQ();
                 _lastUploadBatchCount += items.length;
-                _runUploadBatch(first, refreshQ, (ok, fail) => {
-                    window.removeEventListener('beforeunload', windowLock);
-                    _notifyUploadDone(ok, fail);
-                });
+                _runUploadBatch(first, refreshQ, () => {});
             }
         });
     })();
@@ -6632,11 +6654,16 @@ function _releaseParked(file) {
 // this batch's workers finds the queue empty.
 function _runUploadBatch(first, refreshQ, onDone) {
     let ok = 0, fail = 0, workers = 0;
+    _uploadRunStart();
     const next = () => {
         if (window._uploadQueue?.length > 0) { const it = window._uploadQueue.shift(); refreshQ(); return it; }
         return null;
     };
-    const workerDone = () => { if (--workers === 0) onDone(ok, fail); };
+    const workerDone = () => {
+        if (--workers > 0) return;
+        _uploadRunEnd(ok, fail);
+        onDone(ok, fail);
+    };
     async function drain(item) {
         while (item) {
             try {
@@ -6681,7 +6708,7 @@ function windowLock() {
 
 async function handleUploadForm(e) {
     e.preventDefault();
-    window.addEventListener('beforeunload', windowLock);
+    // the leave-page warning is added by _uploadRunStart() once uploading starts
 
     const fileInput = document.getElementById('upload-file');
     if (!fileInput.files.length) { showMessage(t('upload_title'), t('upload_no_file')); return; }
@@ -6690,7 +6717,6 @@ async function handleUploadForm(e) {
     // Uploading in the legacy CDN view went to CatBox (another folder), so
     // the file never appeared there. Off until the per-user public space.
     if (currentPath.startsWith('/cdn')) {
-        window.removeEventListener('beforeunload', windowLock);
         showMessage(t('upload_title'), t('cdn_upload_unavailable'));
         return;
     }
@@ -6721,19 +6747,20 @@ async function handleUploadForm(e) {
 
     if (items.length === 1) {
         // Single file: start immediately
+        _uploadRunStart();
         try {
             const _p = uploadChunked(items[0].file, items[0].destRel, { ownerType });
             // Hide spinner as soon as the tray row is created (first renderUploadTray call)
             setTimeout(_hideUploadSpinner, 600);
             await _p;
             _hideUploadSpinner();
-            _notifyUploadDone(1);   // P10
+            _uploadRunEnd(1, 0);   // P10
             showMessage(t('upload_successful'), t('upload_success_msg', { name: items[0].file.name }));
-            window.removeEventListener('beforeunload', windowLock);
             loadDirectory(currentPath, { quiet: true });
         } catch (err) {
             _hideUploadSpinner();
-            if (err.name === 'PauseSignal' || err.message === 'Upload cancelled') return;
+            if (err.name === 'PauseSignal' || err.message === 'Upload cancelled') { _uploadRunEnd(0, 0); return; }
+            _uploadRunEnd(0, 1);
             showMessage(t('upload_failed'), err.message || String(err));
         }
     } else {
@@ -6755,10 +6782,8 @@ async function handleUploadForm(e) {
         setTimeout(_hideUploadSpinner, 400);
         _lastUploadBatchCount += items.length;   // P10: count this batch
         // First file starts immediately; more in parallel per the setting
-        _runUploadBatch(first, refreshQ, (ok, fail) => {
-            _notifyUploadDone(ok, fail);                // P10
+        _runUploadBatch(first, refreshQ, () => {
             _lastUploadBatchCount = 0;                  // P10: reset for next batch
-            window.removeEventListener('beforeunload', windowLock);
         });
         showMessage(t('queued'), t('upload_queued_msg', { n: files.length }));
     }
@@ -9203,9 +9228,12 @@ function openUploadQueuePanel(onClose) {
 
     function buildHTML() {
         const q = window._uploadQueue || [];
+        // Thousands of queued files: draw the next QP_SHOW, say how many more
+        const QP_SHOW = 200;
+        const more = Math.max(0, q.length - QP_SHOW);
         const rows = q.length === 0
             ? `<p style="color:#94a3b8;text-align:center;padding:1.5rem 0">${t('queue_empty')}</p>`
-            : q.map((item, i) => `
+            : q.slice(0, QP_SHOW).map((item, i) => `
                 <div style="display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid #334155"
                      data-qi="${i}">
                     <span style="font-size:18px">📄</span>
@@ -9219,27 +9247,29 @@ function openUploadQueuePanel(onClose) {
                     <button class="qp-remove" data-qi="${i}"
                         style="background:#dc2626;color:white;border:none;border-radius:6px;
                                padding:4px 10px;cursor:pointer;font-size:12px;flex-shrink:0">
-                        Remove
+                        ${t('queue_remove')}
                     </button>
-                </div>`).join('');
+                </div>`).join('')
+              + (more ? `<p style="color:#94a3b8;text-align:center;padding:.75rem 0;font-size:12px">${t('queue_more', { n: more })}</p>` : '');
 
         return `
-        <div style="background:#0f172a;border-radius:14px;padding:1.5rem;
+        <div style="background:#0f172a;border-radius:14px;padding:0 1.5rem 1.5rem;
                     width:95vw;max-width:560px;max-height:80vh;overflow-y:auto;
                     color:#e2e8f0;position:relative">
-            <div style="display:flex;justify-content:space-between;align-items:center;
-                        margin-bottom:1rem;border-bottom:1px solid #334155;padding-bottom:.75rem">
-                <span style="font-weight:700;font-size:16px">📋 Upload Queue (${q.length} pending)</span>
-                <button id="qp-close" style="background:rgba(255,255,255,0.1);border:none;color:white;
-                    border-radius:50%;width:28px;height:28px;cursor:pointer;font-size:16px;
-                    display:flex;align-items:center;justify-content:center">✕</button>
+            <div style="position:sticky;top:0;z-index:1;background:#0f172a;padding-top:1.5rem;
+                        display:flex;justify-content:space-between;align-items:center;gap:10px;
+                        margin-bottom:.5rem;border-bottom:1px solid #334155;padding-bottom:.75rem">
+                <span style="font-weight:700;font-size:16px;min-width:0">📋 ${t('queue_title', { n: q.length })}</span>
+                <span style="display:flex;gap:8px;align-items:center;flex-shrink:0">
+                    ${q.length > 0 ? `<button id="qp-clear-all"
+                        style="background:#64748b;color:white;border:none;border-radius:7px;
+                               padding:6px 12px;cursor:pointer;font-size:12px">${t('queue_clear_all')}</button>` : ''}
+                    <button id="qp-close" aria-label="${escapeHtmlAttr(t('close'))}" style="background:rgba(255,255,255,0.1);border:none;color:white;
+                        border-radius:50%;width:28px;height:28px;cursor:pointer;font-size:16px;
+                        display:flex;align-items:center;justify-content:center">✕</button>
+                </span>
             </div>
             <div id="qp-list">${rows}</div>
-            ${q.length > 0 ? `<div style="margin-top:1rem;text-align:right">
-                <button id="qp-clear-all"
-                    style="background:#64748b;color:white;border:none;border-radius:7px;
-                           padding:6px 14px;cursor:pointer;font-size:12px">Clear all</button>
-            </div>` : ''}
         </div>`;
     }
 

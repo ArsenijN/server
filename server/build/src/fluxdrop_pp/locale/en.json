@@ -750,5 +750,9 @@
   "trash_restore_exists_title": "Name already taken",
   "trash_restore_exists_msg": "Something named “{path}” already exists. Restore it under another name:",
   "upload_parallel_setting": "Files uploaded at once (per selection or folder)",
-  "upload_parallel_hint": "More helps with many small files. Each file already uses several connections, so on a slow or shared connection keep 1–2."
+  "upload_parallel_hint": "More helps with many small files. Each file already uses several connections, so on a slow or shared connection keep 1–2.",
+  "queue_title": "Upload queue ({n} waiting)",
+  "queue_remove": "Remove",
+  "queue_clear_all": "Clear queue",
+  "queue_more": "…and {n} more"
 }

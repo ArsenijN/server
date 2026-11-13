@@ -1,4 +1,4 @@
-# FluxDrop & server `v0.22.0.56`
+# FluxDrop & server `v0.22.0.57`
 Self-hosted file hosting (FluxDrop) plus the rest of my home server, in one
 repo. Anyone can use it.
 
@@ -107,6 +107,13 @@ repo. Anyone can use it.
 - See [TESTING.md](./TESTING.md) for what still needs checking
 
 **Fixed**
+- Several uploads running at once (folders dropped one after another) now
+  end with ONE "upload finished" notification counting all their files —
+  before, each folder's notification replaced the last one with only its own
+  count — and the "leave page?" warning stays until the last one ends
+- Upload queue window: translated, "Clear queue" at the top (stays visible
+  while scrolling), and with thousands of files it shows the next 200 plus
+  "…and N more" instead of drawing every row
 - The upload / download trays and the phone upload button no longer sit on
   top of open dialogs (they covered part of the links manager and others);
   dialogs now cover and dim them like the rest of the page

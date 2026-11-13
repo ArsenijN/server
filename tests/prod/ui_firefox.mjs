@@ -160,6 +160,29 @@ try {
     check('setting 1 → one file at a time', one === 1, one);
     await js(`document.querySelectorAll('#message-modal:not(.hidden) button').forEach(b => b.click()); return true;`);
 
+    // ── V0.22.0.57: two uploads started together → ONE "done" notification with the total ──
+    await js(`
+        window.__notes = [];
+        window.Notification = function (title, opts) { window.__notes.push((opts && opts.body) || ''); };
+        window.Notification.permission = 'granted';
+        document.hasFocus = () => false;
+        localStorage.setItem('fluxdrop_upload_parallel', '2');
+        const batch = (prefix, n) => {
+            const dt = new DataTransfer();
+            for (let i = 0; i < n; i++) dt.items.add(new File(['n ' + i + 'z'.repeat(1500)], prefix + i + '.txt'));
+            document.getElementById('upload-file').files = dt.files;
+            handleUploadForm({ preventDefault() {} });
+        };
+        batch('runA-', 5);
+        batch('runB-', 7);
+        return true;`);
+    await waitFor(`return [...activeUploads.values()].filter(u => /^run[AB]-/.test(u.filename) && u.status === 'done').length >= 12;`, 120000);
+    await sleep(1500);
+    const notes = await js(`return window.__notes;`);
+    check('two uploads together → one notification', notes.length === 1, notes);
+    check('notification counts all 12 files', notes.length >= 1 && /\b12\b/.test(notes[notes.length - 1]), notes);
+    await js(`document.querySelectorAll('#message-modal:not(.hidden) button').forEach(b => b.click()); return true;`);
+
     // ── V0.22.0.52: trash warning names the share links ──
     await js(`window.deleteItem(${JSON.stringify(ROOT + '/shared')}); return true;`);
     await waitFor(`return !!document.getElementById('fd-confirm-no');`, 8000);

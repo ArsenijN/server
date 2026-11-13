@@ -472,12 +472,12 @@ Needs a backend restart (adds 4 columns to `shared_links` on start) and
 
 ## Added in V0.22.0.50
 Needs `./build.sh`, sync and a restart of the HTTPS server and the backend.
-- [ ] https://fluxdrop.me/fluxdrop_pp/ → 308 to https://fluxdrop.me/;
+- [x] *(auto, 2026-11-13)* https://fluxdrop.me/fluxdrop_pp/ → 308 to https://fluxdrop.me/;
   `/fluxdrop_pp/files/<folder>` → `/files/<folder>`; `?policy=tos` is kept;
   `/fluxdrop_pp/script.js` still loads (200)
 - [x] Open https://fluxdrop.me/, then devtools → Application/Service Workers:
   only the `fluxdrop.me` (scope `/`) worker remains, `/fluxdrop_pp` is gone
-- [ ] Devtools → Sources: the maps show `script.js`, `sw.js`… without
+- [x] *(auto, 2026-11-13)* Devtools → Sources: the maps show `script.js`, `sw.js`… without
   `media/arsen/...` folders (`curl -s https://fluxdrop.me/fluxdrop_pp/sw.js.map | head -c 80`)
 - [x] Admin → Reports → Disable link: yellow line "The owner gets the email
   in Українська/English" matching the owner account's language
@@ -520,18 +520,18 @@ Needs `./build.sh`, sync and a backend restart. Use a test account.
 
 ## Added in V0.22.0.54
 Needs `./build.sh`, sync and a backend restart.
-- [ ] Trash a folder, create a folder with the same name, Restore: dialog
+- [x] *(auto, 2026-11-13)* Trash a folder, create a folder with the same name, Restore: dialog
   "Назва вже зайнята" with "<name> (2)" filled in → Відновити restores it
   under that name; the trash list updates, the row is gone
-- [ ] Same for a file `a.txt` → suggests `a (2).txt`
+- [x] *(auto, 2026-11-13)* Same for a file `a.txt` → suggests `a (2).txt`
 - [ ] In that dialog type a name that also exists → message, row usable again;
   Cancel → nothing restored, row usable again
 
 ## Added in V0.22.0.55
 Needs `./build.sh` and a hard reload (Ctrl+Shift+R).
-- [ ] Upload a folder with ~50 small files: the list updates in place (no
+- [x] *(auto, 2026-11-13)* Upload a folder with ~50 small files: the list updates in place (no
   skeleton rows flashing), new files appear in batches, scroll stays
-- [ ] Profile → "Файлів одночасно": 1 by default; set 3 → a folder upload
+- [x] *(auto, 2026-11-13)* Profile → "Файлів одночасно": 1 by default; set 3 → a folder upload
   shows 3 files uploading at once in the tray; back to 1 → one at a time
 - [ ] With 3, pause one file: the other two keep going and the queue
   continues with 2; Resume → it finishes and its worker picks up the queue
@@ -539,3 +539,11 @@ Needs `./build.sh` and a hard reload (Ctrl+Shift+R).
 - [ ] Two folders at once with setting 3 → up to 6 files at once, all
   finish; the "done" notification comes once per folder
 - [ ] One big file alone still uploads as fast as before
+
+## Added in V0.22.0.56
+Needs `./build.sh`. Automated checks against the live site are in
+`tests/prod/` (see its README) — run them after a deploy.
+- [ ] Upload a few files so the upload tray is open, then open Shared links
+  / Trash / Profile: the dialog covers the tray (dimmed), nothing hidden
+  behind it; close the dialog → the tray is back and usable
+- [ ] Phone: the ⬆ upload button sits above the tray but under dialogs

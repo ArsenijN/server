@@ -1622,13 +1622,14 @@ function renderFileBrowserView() {
                  since that toolbar hides itself there and nothing replaced it.
                  Bottom-LEFT to match #ul-tray's side (renderUploadTray, same
                  corner makes sense for an upload trigger) and to avoid sitting
-                 under #dl-tray on the right; z-index above both trays (9000)
-                 so it stays reachable even while a transfer is in progress. -->
+                 under #dl-tray on the right; z-index above both trays (900)
+                 so it stays reachable even while a transfer is in progress,
+                 but below dialogs (1000+), which cover and dim all three. -->
             <button id="fd-mobile-upload-fab" type="button" title="${t('upload')}"
                 style="display:none;position:fixed;left:18px;bottom:22px;width:52px;height:52px;
                        border-radius:50%;background:#2563eb;color:#fff;border:none;
                        align-items:center;justify-content:center;font-size:22px;
-                       box-shadow:0 6px 16px rgba(0,0,0,.3);z-index:9100;cursor:pointer">⬆</button>
+                       box-shadow:0 6px 16px rgba(0,0,0,.3);z-index:950;cursor:pointer">⬆</button>
         </div>
     `;
 
@@ -3130,7 +3131,7 @@ function renderDownloadTray() {
         tray.style.cssText = `
             position:fixed; bottom:0; right:1rem; width:340px; max-height:60vh;
             overflow-y:auto; background:#1e293b; border-radius:12px 12px 0 0;
-            box-shadow:0 -4px 24px rgba(0,0,0,0.4); z-index:9000;
+            box-shadow:0 -4px 24px rgba(0,0,0,0.4); z-index:900; /* below dialogs (.modal-overlay 1000+) */
             font-family:Inter,sans-serif; font-size:13px; color:#e2e8f0;
         `;
         document.body.appendChild(tray);
@@ -6796,7 +6797,7 @@ function renderUploadTray() {
         tray.style.cssText = `
             position:fixed; bottom:0; left:1rem; width:340px; max-height:60vh;
             overflow-y:auto; background:#1e293b; border-radius:12px 12px 0 0;
-            box-shadow:0 -4px 24px rgba(0,0,0,0.4); z-index:9000;
+            box-shadow:0 -4px 24px rgba(0,0,0,0.4); z-index:900; /* below dialogs (.modal-overlay 1000+) */
             font-family:Inter,sans-serif; font-size:13px; color:#e2e8f0;
         `;
         document.body.appendChild(tray);

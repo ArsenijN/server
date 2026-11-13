@@ -1,4 +1,4 @@
-# FluxDrop & server `v0.22.0.55`
+# FluxDrop & server `v0.22.0.56`
 Self-hosted file hosting (FluxDrop) plus the rest of my home server, in one
 repo. Anyone can use it.
 
@@ -107,6 +107,9 @@ repo. Anyone can use it.
 - See [TESTING.md](./TESTING.md) for what still needs checking
 
 **Fixed**
+- The upload / download trays and the phone upload button no longer sit on
+  top of open dialogs (they covered part of the links manager and others);
+  dialogs now cover and dim them like the rest of the page
 - Restoring from the Trash onto a name that's already taken no longer just
   fails with an English error: it offers a free name beside it (e.g.
   "photos (2)", "backup (2).tar.gz"), which you can edit

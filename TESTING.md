@@ -526,3 +526,16 @@ Needs `./build.sh`, sync and a backend restart.
 - [ ] Same for a file `a.txt` → suggests `a (2).txt`
 - [ ] In that dialog type a name that also exists → message, row usable again;
   Cancel → nothing restored, row usable again
+
+## Added in V0.22.0.55
+Needs `./build.sh` and a hard reload (Ctrl+Shift+R).
+- [ ] Upload a folder with ~50 small files: the list updates in place (no
+  skeleton rows flashing), new files appear in batches, scroll stays
+- [ ] Profile → "Файлів одночасно": 1 by default; set 3 → a folder upload
+  shows 3 files uploading at once in the tray; back to 1 → one at a time
+- [ ] With 3, pause one file: the other two keep going and the queue
+  continues with 2; Resume → it finishes and its worker picks up the queue
+  again. Cancel a paused one → same
+- [ ] Two folders at once with setting 3 → up to 6 files at once, all
+  finish; the "done" notification comes once per folder
+- [ ] One big file alone still uploads as fast as before

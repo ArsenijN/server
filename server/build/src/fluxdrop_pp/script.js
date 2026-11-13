@@ -179,10 +179,6 @@ let currentPath = '/';
 // standard 30-day period until we learn otherwise.
 let _lastKnownRetentionDays = 30;
 let _lastUploadBatchCount = 0;  // P10: tracks file count in the current upload batch
-// When a multi-file upload queue hits a paused item, draining stops and the
-// continuation is parked here; the tray's Resume/Cancel handlers call it to
-// pick the queue back up. null when no queue is waiting on a pause.
-let _pausedQueueDrain = null;
 // Set right before programmatically opening the file picker from the mobile
 // upload FAB (see _initMobileUploadFab). There's no visible upload form on
 // touch-only devices to press "Upload" on, so the resulting file selection
@@ -1899,7 +1895,7 @@ function renderFileBrowserView() {
                     await uploadChunked(items[0].file, items[0].destRel, { ownerType });
                     _notifyUploadDone(1);
                     showMessage(t('upload_successful'), t('upload_success_msg', { name: items[0].file.name }));
-                    loadDirectory(currentPath);
+                    loadDirectory(currentPath, { quiet: true });
                 } catch (err) {
                     if (err.name !== 'PauseSignal' && err.message !== 'Upload cancelled')
                         showMessage(t('upload_failed'), err.message || String(err));
@@ -1920,47 +1916,10 @@ function renderFileBrowserView() {
                 };
                 refreshQ();
                 _lastUploadBatchCount += items.length;
-                let _dropOk = 0, _dropFail = 0;
-                function _finishDrop() {
+                _runUploadBatch(first, refreshQ, (ok, fail) => {
                     window.removeEventListener('beforeunload', windowLock);
-                    _notifyUploadDone(_dropOk, _dropFail);
-                    // No extra loadDirectory() here — the loop's own per-item
-                    // refresh (above) already covers the last completed item;
-                    // this used to unconditionally re-fetch the same listing a
-                    // second time right after it (matches drainQueue's pattern,
-                    // which never had this duplicate).
-                }
-                async function drainDrop(item) {
-                    while (item) {
-                        try {
-                            await uploadChunked(item.file, item.destRel, { ownerType: item.ownerType });
-                            _dropOk++;
-                            loadDirectory(currentPath);
-                        } catch (err) {
-                            if (err.name === 'PauseSignal') {
-                                // Queue waits here — the next file doesn't start
-                                // until the user resumes or cancels the paused
-                                // one (tray handlers call _pausedQueueDrain).
-                                _pausedQueueDrain = () => {
-                                    _pausedQueueDrain = null;
-                                    let next = null;
-                                    if (window._uploadQueue?.length > 0) { next = window._uploadQueue.shift(); refreshQ(); }
-                                    if (next) drainDrop(next); else _finishDrop();
-                                };
-                                return;
-                            }
-                            if (err.message !== 'Upload cancelled') {
-                                _dropFail++;
-                                showMessage(t('upload_failed'), `${item.file.name}: ${err.message || String(err)}`);
-                                window.removeEventListener('beforeunload', windowLock);
-                            }
-                        }
-                        if (window._uploadQueue?.length > 0) { item = window._uploadQueue.shift(); refreshQ(); }
-                        else { item = null; }
-                    }
-                    _finishDrop();
-                }
-                drainDrop(first);
+                    _notifyUploadDone(ok, fail);
+                });
             }
         });
     })();
@@ -2088,7 +2047,12 @@ function skeletonRows(n = 6) {
     }).join('');
 }
 
-async function loadDirectory(path) {
+// quiet: refresh the folder that's already on screen without swapping in
+// skeleton rows first (uploads finishing, background changes) — no flash.
+// _dirLoadGen drops a slower, older response that lands after a newer one.
+let _dirLoadGen = 0;
+let _dirRenderedPath = null;
+async function loadDirectory(path, { quiet = false } = {}) {
     const fileList = document.getElementById('file-list');
     const breadcrumb = document.getElementById('path-breadcrumb');
     // Normalize path
@@ -2165,13 +2129,20 @@ async function loadDirectory(path) {
             <col style="width:72px">
         </colgroup>`;
 
+    const gen = ++_dirLoadGen;
+    const inPlace = quiet && _dirRenderedPath === path;
     // Show skeleton rows immediately so the table shape appears while fetching
-    fileList.innerHTML = TABLE_WRAP + sortHeaders() +
-        `<tbody>${skeletonRows(7)}</tbody></table>`;
+    if (!inPlace) {
+        _dirRenderedPath = null;
+        fileList.innerHTML = TABLE_WRAP + sortHeaders() +
+            `<tbody>${skeletonRows(7)}</tbody></table>`;
+    }
 
     try {
         const endpoint = path === '/' ? '/api/v1/list/' : `/api/v1/list${encodePath(path)}`;
         const data = await apiCall(endpoint, 'GET', null, true);
+        if (gen !== _dirLoadGen) return;   // a newer load already started
+        _dirRenderedPath = path;
         const entries = data.entries || [];
         if (entries.length === 0) {
             fileList.innerHTML = `<p class="text-sm text-gray-600" style="padding:1rem">${t('empty_folder')}</p>`;
@@ -2200,10 +2171,27 @@ async function loadDirectory(path) {
         // SESSION_EXPIRED: apiCall already cleared the token and called
         // renderApp('login') — don't overwrite the login view with an error.
         if (err.message === 'SESSION_EXPIRED') return;
+        if (gen !== _dirLoadGen) return;
+        _dirRenderedPath = null;
         const why = err.code === 'cdn_admin_only' ? t('cdn_admin_only') : err.message;
         fileList.innerHTML = `<p class="text-sm text-red-600" style="padding:1rem">${escapeHtml(t('load_dir_failed', { msg: why }))}</p>`;
         _updateSelBar();
     }
+}
+
+// Many uploads finishing close together (small files, several folders at
+// once) used to reload the list once per file. Coalesce: refresh at most
+// every ~0.5 s, and never wait longer than 2 s while files keep landing.
+let _dirRefreshTimer = null, _dirRefreshFirst = 0;
+function _refreshDirSoon() {
+    const now = Date.now();
+    if (!_dirRefreshTimer) _dirRefreshFirst = now;
+    clearTimeout(_dirRefreshTimer);
+    const wait = Math.max(0, Math.min(500, _dirRefreshFirst + 2000 - now));
+    _dirRefreshTimer = setTimeout(() => {
+        _dirRefreshTimer = null;
+        loadDirectory(currentPath, { quiet: true });
+    }, wait);
 }
 
 // Sort an array of entry objects according to currentSort + sortFoldersMixed.
@@ -6443,8 +6431,14 @@ async function uploadChunked(file, destRel, opts = {}) {
             }
             _workerLaunchFn = function _spawnWorker() {
                 if (ul.cancelled || uploadError || !pending.length) { _checkDone(); return; }
+                // Shared budget across all files uploading right now: a file
+                // always gets its first stream, extra ones only while the
+                // total stays under UPLOAD_STREAMS_TOTAL (the backend serves
+                // a limited number of requests at once, for everyone).
+                if (_activeWorkerCount >= 1 && _ulStreamsInUse >= UPLOAD_STREAMS_TOTAL) return;
                 _activeWorkerCount++;
-                worker().finally(() => { _activeWorkerCount--; _checkDone(); });
+                _ulStreamsInUse++;
+                worker().finally(() => { _activeWorkerCount--; _ulStreamsInUse--; _checkDone(); });
             };
             const initial = Math.min(concurrency, pending.length);
             for (let i = 0; i < initial; i++) _workerLaunchFn();
@@ -6609,6 +6603,74 @@ async function uploadChunked(file, destRel, opts = {}) {
     return await completeRes.json();
 }
 
+// Files uploaded at the same time per selection / dropped folder
+// (profile → Transfers). Each file still uses several parallel chunk
+// streams of its own, so this multiplies them — 1 is the safe default.
+const UPLOAD_PARALLEL_MAX = 6;
+// Chunk streams (parallel requests) across ALL files uploading at once.
+// One file alone uses up to 6; several files share these.
+const UPLOAD_STREAMS_TOTAL = 8;
+let _ulStreamsInUse = 0;
+function _uploadParallel() {
+    try {
+        const n = parseInt(localStorage.getItem('fluxdrop_upload_parallel'), 10);
+        return n >= 1 && n <= UPLOAD_PARALLEL_MAX ? n : 1;
+    } catch { return 1; }
+}
+
+// A queue worker parked on a paused file, keyed by that File: resuming or
+// cancelling it from the tray lets exactly that worker carry on.
+const _parkedDrains = new Map();
+function _releaseParked(file) {
+    const fn = _parkedDrains.get(file);
+    if (fn) { _parkedDrains.delete(file); fn(); }
+}
+
+// Upload `first` + whatever is in window._uploadQueue with
+// _uploadParallel() workers. onDone(ok, fail) runs once, when the last of
+// this batch's workers finds the queue empty.
+function _runUploadBatch(first, refreshQ, onDone) {
+    let ok = 0, fail = 0, workers = 0;
+    const next = () => {
+        if (window._uploadQueue?.length > 0) { const it = window._uploadQueue.shift(); refreshQ(); return it; }
+        return null;
+    };
+    const workerDone = () => { if (--workers === 0) onDone(ok, fail); };
+    async function drain(item) {
+        while (item) {
+            try {
+                await uploadChunked(item.file, item.destRel, { ownerType: item.ownerType });
+                ok++;
+                _refreshDirSoon();
+            } catch (err) {
+                if (err.name === 'PauseSignal') {
+                    // This worker waits until the paused file is resumed or
+                    // cancelled in the tray; the other workers keep going.
+                    _parkedDrains.set(item.file, () => {
+                        const n = next();
+                        if (n) drain(n); else workerDone();
+                    });
+                    return;
+                }
+                if (err.message !== 'Upload cancelled') {
+                    fail++;
+                    showMessage(t('upload_failed'), `${item.file.name}: ${err.message || String(err)}`);
+                }
+            }
+            item = next();
+        }
+        workerDone();
+    }
+    const starters = [first];
+    for (let i = 1; i < _uploadParallel(); i++) {
+        const it = next();
+        if (!it) break;
+        starters.push(it);
+    }
+    workers = starters.length;
+    starters.forEach(it => drain(it));
+}
+
 function windowLock() {
     // Cancel the event as per the standard.
     event.preventDefault();
@@ -6667,7 +6729,7 @@ async function handleUploadForm(e) {
             _notifyUploadDone(1);   // P10
             showMessage(t('upload_successful'), t('upload_success_msg', { name: items[0].file.name }));
             window.removeEventListener('beforeunload', windowLock);
-            loadDirectory(currentPath);
+            loadDirectory(currentPath, { quiet: true });
         } catch (err) {
             _hideUploadSpinner();
             if (err.name === 'PauseSignal' || err.message === 'Upload cancelled') return;
@@ -6691,49 +6753,12 @@ async function handleUploadForm(e) {
         // Hide spinner as soon as queuing is done
         setTimeout(_hideUploadSpinner, 400);
         _lastUploadBatchCount += items.length;   // P10: count this batch
-        // Start first immediately, then drain queue sequentially
-        let _qOk = 0, _qFail = 0;
-        function _finishQueue() {
-            _notifyUploadDone(_qOk, _qFail);            // P10
+        // First file starts immediately; more in parallel per the setting
+        _runUploadBatch(first, refreshQ, (ok, fail) => {
+            _notifyUploadDone(ok, fail);                // P10
             _lastUploadBatchCount = 0;                  // P10: reset for next batch
             window.removeEventListener('beforeunload', windowLock);
-        }
-        async function drainQueue(startItem) {
-            let item = startItem;
-            while (item) {
-                try {
-                    await uploadChunked(item.file, item.destRel, { ownerType: item.ownerType });
-                    _qOk++;
-                    loadDirectory(currentPath);
-                } catch (err) {
-                    if (err.name === 'PauseSignal') {
-                        // Queue waits here until the paused item is resumed or
-                        // cancelled (tray handlers call _pausedQueueDrain).
-                        _pausedQueueDrain = () => {
-                            _pausedQueueDrain = null;
-                            let next = null;
-                            if (window._uploadQueue && window._uploadQueue.length > 0) { next = window._uploadQueue.shift(); refreshQ(); }
-                            if (next) drainQueue(next); else _finishQueue();
-                        };
-                        return;
-                    }
-                    if (err.message !== 'Upload cancelled') {
-                        _qFail++;
-                        showMessage(t('upload_failed'), `${item.file.name}: ${err.message || String(err)}`);
-                        window.removeEventListener('beforeunload', windowLock);
-                    }
-                }
-                // Next from queue
-                if (window._uploadQueue && window._uploadQueue.length > 0) {
-                    item = window._uploadQueue.shift();
-                    refreshQ();
-                } else {
-                    item = null;
-                    _finishQueue();
-                }
-            }
-        }
-        drainQueue(first);
+        });
         showMessage(t('queued'), t('upload_queued_msg', { n: files.length }));
     }
 
@@ -6877,15 +6902,15 @@ function renderUploadTray() {
                     resumeAnonToken:  ul.anonDeviceToken,
                     reuseId:          id,
                 }).then(() => {
-                    loadDirectory(currentPath);
-                    // This item finished — if a multi-file queue was parked
-                    // waiting on it, let the rest of the queue drain now.
-                    if (_pausedQueueDrain) _pausedQueueDrain();
+                    _refreshDirSoon();
+                    // This item finished — if a queue worker was parked
+                    // waiting on it, let it carry on with the queue now.
+                    _releaseParked(ul.file);
                 }).catch(err => {
-                    if (err.name === 'PauseSignal') return;   // paused again — queue stays parked
-                    if (err.message === 'Upload cancelled') { if (_pausedQueueDrain) _pausedQueueDrain(); return; }
+                    if (err.name === 'PauseSignal') return;   // paused again — worker stays parked
+                    if (err.message === 'Upload cancelled') { _releaseParked(ul.file); return; }
                     showMessage(t('upload_failed'), err.message);
-                    if (_pausedQueueDrain) _pausedQueueDrain();
+                    _releaseParked(ul.file);
                 });
             });
 
@@ -6902,7 +6927,7 @@ function renderUploadTray() {
                 if (!wasPaused) return;
                 // This item was paused, so its uploadChunked() run already
                 // settled (PauseSignal): nothing else will tell the server,
-                // finish the "cancelling" state or fire _pausedQueueDrain —
+                // finish the "cancelling" state or release its parked worker —
                 // which left the row stuck at "Cancelling…".
                 const headers = {};
                 if (authToken) headers['Authorization'] = `Bearer ${authToken}`;
@@ -6918,7 +6943,7 @@ function renderUploadTray() {
                     removeInterruptedUpload(ul.uploadToken);
                     if (ul.anonDeviceToken) removeAnonDeviceToken(ul.uploadToken);
                     renderUploadTray();
-                    if (_pausedQueueDrain) _pausedQueueDrain();
+                    _releaseParked(ul.file);
                 });
             });
 
@@ -7762,6 +7787,14 @@ async function openProfilePanel() {
                             <option value="replace">${t('conflict_setting_replace')}</option>
                         </select>
                     </label>
+                    <label style="display:block;margin-top:12px;font-size:13px;font-weight:600;color:#374151">
+                        ${t('upload_parallel_setting')}
+                        <select id="pp-upload-parallel" style="display:block;width:100%;margin-top:4px;padding:7px 10px;
+                            border:1px solid #e2e8f0;border-radius:8px;font-size:14px;font-family:Inter,sans-serif">
+                            ${[1, 2, 3, 4, 5, 6].map(n => `<option value="${n}">${n}</option>`).join('')}
+                        </select>
+                        <span style="display:block;margin-top:4px;font-size:11px;font-weight:400;color:#94a3b8">${t('upload_parallel_hint')}</span>
+                    </label>
                 </div>
 
                 <!-- Account info footer -->
@@ -7988,6 +8021,13 @@ async function openProfilePanel() {
         dismissSel.value = localStorage.getItem('fluxdrop_tray_dismiss_ms') || '0';
         dismissSel.addEventListener('change', () => {
             localStorage.setItem('fluxdrop_tray_dismiss_ms', dismissSel.value);
+        });
+    }
+    const parallelSel = overlay.querySelector('#pp-upload-parallel');
+    if (parallelSel) {
+        parallelSel.value = String(_uploadParallel());
+        parallelSel.addEventListener('change', () => {
+            try { localStorage.setItem('fluxdrop_upload_parallel', parallelSel.value); } catch {}
         });
     }
     const conflictSel = overlay.querySelector('#pp-upload-conflict');
@@ -9335,7 +9375,7 @@ function openInterruptedManager(onClose) {
                     removeInterruptedUpload(meta.uploadToken);
                     if (onClose) onClose();
                     overlay.remove();
-                    loadDirectory(currentPath);
+                    loadDirectory(currentPath, { quiet: true });
                     return;
                 }
             } else {
@@ -9385,7 +9425,7 @@ function openInterruptedManager(onClose) {
                 resumeChunkSize:  meta.chunkSize,
                 resumeAnonToken:  meta.anonDeviceToken,
             }).then(() => {
-                loadDirectory(currentPath);
+                loadDirectory(currentPath, { quiet: true });
                 if (onClose) onClose();
             }).catch(err => {
                 if (err.name !== 'PauseSignal' && err.message !== 'Upload cancelled') {

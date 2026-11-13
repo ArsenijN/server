@@ -1,4 +1,4 @@
-# FluxDrop & server `v0.22.0.54`
+# FluxDrop & server `v0.22.0.55`
 Self-hosted file hosting (FluxDrop) plus the rest of my home server, in one
 repo. Anyone can use it.
 
@@ -45,6 +45,13 @@ repo. Anyone can use it.
   it, and a note when the list was cut short
 
 **Changed**
+- Uploading many files no longer reloads the file list once per finished
+  file (fast flashing with small files): the list refreshes in place, at
+  most every half second while files keep landing
+- New setting in the profile panel: "Files uploaded at once" (1–6, default
+  1) per selection or dropped folder. All files uploading at the same time
+  share a budget of 8 parallel requests, so a high setting can't swamp the
+  server
 - Share links and the trash: moving a shared item to the trash pauses its
   links (as before) — but now the confirm says how many links will stop,
   the links manager marks them "In trash" (or "Item missing") with a "Not

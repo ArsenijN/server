@@ -102,6 +102,16 @@ _HOST_PROXY: dict[str, dict] = {
         'enabled': True,
         'timeout': 30,
     },
+    # Stezhka ride statistics — https://stezhka.arseniusgen.dev
+    # Backend: `stezhka serve` (systemd unit stezhka.service) on 127.0.0.1:8470.
+    # Needs Range requests and 206 responses passed through untouched (the map
+    # reads /basemap/region.pmtiles in byte ranges) — _proxy_to_host already
+    # forwards all request headers and the upstream status, and does not gzip.
+    'stezhka.arseniusgen.dev': {
+        'target':  'http://127.0.0.1:8470',
+        'enabled': True,
+        'timeout': 60,
+    },
     # Template for future services — copy, rename, set enabled=True:
     # 'service.arseniusgen.dev': {
     #     'target':  'http://127.0.0.1:PORT',

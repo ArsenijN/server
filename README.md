@@ -1,4 +1,4 @@
-# FluxDrop & server `v0.22.0.57`
+# FluxDrop & server `v0.22.0.59`
 Self-hosted file hosting (FluxDrop) plus the rest of my home server, in one
 repo. Anyone can use it.
 
@@ -280,9 +280,18 @@ repo. Anyone can use it.
 - The archive listing cache is keyed by the file's content (size, mtime,
   first/last 64 KB) instead of its path, so copies, moves and renames reuse
   it. Existing cache entries no longer match and are read again once
+- Less logging: the services send only warnings, errors and tracebacks to
+  the journal (`LOG_JOURNAL=errors`; the daily log files still get
+  everything), with a 500 lines / 30 s rate limit. The blacklist reload and
+  the health check log only changes, and the health check's own `/healthz`
+  requests are no longer in the access log
 
 **Changed (breaking)**
-- 
+- The subdomain proxy table (`_HOST_PROXY`) moved out of `server_https.py`
+  into `secrets/host_proxy.json` (`HOST_PROXY_FILE` to override), so my
+  hosts and ports aren't shipped as defaults. Copy
+  `secrets_samples/host_proxy.json.sample`; without the file no subdomain
+  is proxied
 
 **Changed**
 - Reports: "Disable link" no longer deletes the link silently. Visitors see

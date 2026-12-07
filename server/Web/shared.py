@@ -9,6 +9,7 @@ import logging.handlers
 import socket
 import resource
 import queue
+import re
 
 # Shared event used by the HTTP server health-check to wait until server is ready
 server_ready = threading.Event()
@@ -164,6 +165,41 @@ def _log_retention_days() -> int:
         return 90
 
 
+# What CustomLogger also echoes to the real stdout (= the systemd journal when
+# run as a service). The log file always gets everything.
+#   LOG_JOURNAL=all     every line (default; handy when running by hand)
+#   LOG_JOURNAL=errors  only lines that look like problems, plus tracebacks
+#   LOG_JOURNAL=off     nothing
+# The service units set "errors": the file already keeps every request for
+# LOG_RETENTION_DAYS, so copying it all into the journal only doubled the
+# disk writes.
+_LOG_JOURNAL = os.getenv('LOG_JOURNAL', 'all').strip().lower()
+_IMPORTANT_RE = re.compile(
+    r'\[(?:WARNING|ERROR|CRITICAL)\]|Traceback|Exception|Error\b|ERROR|WARNING'
+    r'|[Ff]ailed|Restarting|starting on|stopped')
+# Writes arrive in pieces (print() sends the text, then a bare '\n'; a
+# traceback comes line by line), so remember what the previous piece was.
+_echo_state = {'traceback': False, 'last': False}
+
+
+def _echo_to_terminal(message: str) -> bool:
+    if _LOG_JOURNAL == 'all':
+        return True
+    if _LOG_JOURNAL != 'errors':
+        return False
+    st = _echo_state
+    if not message.strip():
+        return st['traceback'] or st['last']   # newline after an echoed line
+    if message.startswith('Traceback'):
+        st['traceback'] = True
+    elif st['traceback'] and not message[:1].isspace():
+        st['traceback'] = False                # "SomeError: msg" ends it
+        st['last'] = True
+        return True
+    st['last'] = st['traceback'] or bool(_IMPORTANT_RE.search(message))
+    return st['last']
+
+
 class CustomLogger:
     # The real terminal stdout/stderr captured before any redirection.
     # Both stdout and stderr loggers write through this so neither fans
@@ -187,7 +223,8 @@ class CustomLogger:
             self.file_logger.addHandler(file_handler)
 
     def write(self, message):
-        self.terminal.write(message)
+        if _echo_to_terminal(message):
+            self.terminal.write(message)
         if message.strip():
             self.file_logger.info(message.strip())
 
@@ -204,6 +241,9 @@ class CustomLogger:
 
 # --- Blacklist utilities ---
 
+_last_blacklist_size = -1
+
+
 def load_blacklist_safely(blacklist_file):
     global current_blacklist
     try:
@@ -211,7 +251,12 @@ def load_blacklist_safely(blacklist_file):
             new_blacklist = {line.strip() for line in file if line.strip()}
             with blacklist_lock:
                 current_blacklist = new_blacklist
-        print(f"Blacklist loaded: {len(current_blacklist)} entries.")
+        # Called every BLACKLIST_UPDATE_INTERVAL; log only when the size
+        # changes, not 1440 identical lines a day per server.
+        global _last_blacklist_size
+        if len(new_blacklist) != _last_blacklist_size:
+            print(f"Blacklist loaded: {len(new_blacklist)} entries.")
+            _last_blacklist_size = len(new_blacklist)
         return current_blacklist
     except FileNotFoundError:
         print(f"Blacklist file '{blacklist_file}' not found. Starting with an empty blacklist.")
@@ -225,7 +270,6 @@ def load_blacklist_safely(blacklist_file):
 
 def update_blacklist(blacklist_file, interval, stop_event):
     while not stop_event.is_set():
-        print("Updating blacklist...")
         load_blacklist_safely(blacklist_file)
         stop_event.wait(interval)
 
@@ -244,6 +288,7 @@ def _health_check_socket(host, port, label, initial_delay=10, interval=30, max_f
     time.sleep(initial_delay)
 
     consecutive_failures = 0
+    logged_ok = False
     while True:
         time.sleep(interval)
         try:
@@ -268,8 +313,11 @@ def _health_check_socket(host, port, label, initial_delay=10, interval=30, max_f
             else:
                 with urllib.request.urlopen(url, timeout=5) as r:
                     r.read(64)
+            # Log the first success and recoveries only — not every 30 s.
+            if consecutive_failures or not logged_ok:
+                print(f"Health check OK ({label})")
+                logged_ok = True
             consecutive_failures = 0
-            print(f"Health check OK ({label})")
         except Exception as e:
             consecutive_failures += 1
             print(f"Health check failed ({label}): {e} "

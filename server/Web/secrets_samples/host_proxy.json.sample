@@ -1,0 +1,13 @@
+{
+  "_comment": "Copy to secrets/host_proxy.json. Each key is a bare hostname whose whole traffic server_https.py forwards to target. timeout is seconds per recv(), not per transfer. Restart the HTTPS server after editing.",
+  "photos.example.com": {
+    "target": "http://127.0.0.1:2283",
+    "enabled": false,
+    "timeout": 900
+  },
+  "service.example.com": {
+    "target": "http://127.0.0.1:8080",
+    "enabled": false,
+    "timeout": 60
+  }
+}

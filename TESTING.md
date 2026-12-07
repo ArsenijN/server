@@ -558,3 +558,15 @@ notification part automatically (two uploads → one notification with 12).
 - [ ] Queue window (button next to the tray) with a big folder: Ukrainian
   title "Черга завантаження (очікує: N)", "Очистити чергу" at the top stays
   visible while scrolling, "Прибрати" per row, "…і ще N" at the end
+
+## Added in V0.22.0.59
+Before deploying, `secrets/host_proxy.json` must exist on the server
+(`sync_to_server.sh` skips `secrets/`). The unit files need
+`sudo cp server/services/webserver-*.service /etc/systemd/system/` and
+`sudo systemctl daemon-reload` before the restart.
+- [ ] Start log of webserver-https says "Host proxy: 3 of 3 hosts enabled";
+  gallery., tbot. and stezhka.arseniusgen.dev still open
+- [ ] `journalctl -u webserver-https -f` stays quiet during normal requests;
+  a 404 scanner hit or an error still shows up
+- [ ] `logsV2.txt` still has every request, but no "Updating blacklist..."
+  or "Health check OK" every minute

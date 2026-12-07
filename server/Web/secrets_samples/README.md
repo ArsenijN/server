@@ -8,5 +8,8 @@ This directory holds sensitive artifacts that MUST NOT be committed to source co
   settings) and `smtp.env.sample` to `smtp.env` (outgoing mail).
   `credentials_local.env` holds local credentials. `config.py` loads all
   three at startup.
+- Copy `host_proxy.json.sample` to `host_proxy.json` to make
+  `server_https.py` forward whole subdomains to local services (one entry
+  per hostname). Without it no host is proxied.
 
 When deploying, ensure this directory is owned by the service user and is not world-readable.

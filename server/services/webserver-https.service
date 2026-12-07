@@ -35,6 +35,13 @@ Restart=always
 RestartSec=5
 StandardOutput=journal
 StandardError=journal
+# Every line already goes to the app's own daily log file (LOG_FILE_*), so
+# only echo warnings, errors and tracebacks to the journal. LOG_JOURNAL=all
+# restores the full copy. The rate limit caps a log flood (scanner, crash
+# loop) at 500 lines per 30 s; journald notes how many it dropped.
+Environment=LOG_JOURNAL=errors
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=500
 
 [Install]
 WantedBy=multi-user.target

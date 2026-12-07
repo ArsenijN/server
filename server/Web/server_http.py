@@ -805,6 +805,10 @@ class RequestHandler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
 
     def log_message(self, format, *args):
+        # Skip the health-check thread's own /healthz ping (every 30 s).
+        if (getattr(self, 'path', '') == '/healthz'
+                and self.client_address[0] in ('127.0.0.1', '::1')):
+            return
         logging.info('HTTP %s - %s', self.address_string(), format % args)
 
     def log_error(self, format, *args):

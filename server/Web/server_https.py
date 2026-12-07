@@ -16,13 +16,14 @@ import shutil # For securely moving uploaded files
 from shared import serve_compressed_static, send_body_compressed, fluxdrop_legacy_redirect
 from shared import PrefetchReader, CustomLogger, load_blacklist_safely, update_blacklist, health_check_self_ping_https, restart_server, raise_fd_limit, \
     current_blacklist, blacklist_lock, stop_update_event, server_ready
-from config import SERVE_DIRECTORY, LOG_FILE_HTTPS, BLACKLIST_FILE, CERT_FILE, \
+from config import SECRETS_DIR, SERVE_DIRECTORY, LOG_FILE_HTTPS, BLACKLIST_FILE, CERT_FILE, \
     KEY_FILE, PUBLIC_UPLOAD_DIR as UPLOAD_DIRECTORY, PUBLIC_DOMAIN, \
     WILDCARD_CERT_FILE, WILDCARD_KEY_FILE, HSTS_HEADER_VALUE
 import urllib.request as _urllib_req
 import urllib.error   as _urllib_err
 import posixpath as _psp
 import re
+import json
 import gzip as _gzip_mod
 from email.utils import formatdate as _formatdate
 
@@ -77,48 +78,55 @@ _CDN_PROXY_PREFIXES = (
 # matches is forwarded wholesale — all paths, all methods — to the target.
 # This is how subdomains reach internal services without a separate proxy.
 #
+# The table lives outside the repo, in secrets/host_proxy.json (override
+# the path with HOST_PROXY_FILE), so your own hostnames and ports are not
+# shipped as defaults. Copy secrets_samples/host_proxy.json.sample to start.
+# Without the file, no host is proxied. Read once at startup: restart
+# the server after editing it.
+#
 # Each entry:
-#   'hostname': {
-#       'target':  'http://host:port'  — backend origin, no trailing slash
-#       'enabled': True | False        — flip False to disable without deleting
-#       'timeout': int                 — per-host proxy timeout in seconds
+#   "hostname": {
+#       "target":  "http://host:port"  — backend origin, no trailing slash
+#       "enabled": true | false        — false disables it without deleting
+#       "timeout": int                 — per-host proxy timeout in seconds;
+#                                        applies per recv(), not the whole
+#                                        transfer (default 60)
 #   }
-_HOST_PROXY: dict[str, dict] = {
-    # Immich photo management — https://gallery.arseniusgen.dev
-    'gallery.arseniusgen.dev': {
-        'target':  'http://127.0.0.1:2283',
-        'enabled': True,
-        # 900s — archive downloads (/api/download/archive) stream a zip
-        # Immich is building on the fly; a multi-GB / 300+-asset archive
-        # can go many minutes between socket writes under load. This
-        # timeout applies per recv() call, not to the total transfer, so
-        # it only needs to cover the longest gap between chunks, not the
-        # whole download.
-        'timeout': 900,
-    },
-    # tbot shared transcripts — https://tbot.arseniusgen.dev
-    'tbot.arseniusgen.dev': {
-        'target':  'http://127.0.0.1:8790',
-        'enabled': True,
-        'timeout': 30,
-    },
-    # Stezhka ride statistics — https://stezhka.arseniusgen.dev
-    # Backend: `stezhka serve` (systemd unit stezhka.service) on 127.0.0.1:8470.
-    # Needs Range requests and 206 responses passed through untouched (the map
-    # reads /basemap/region.pmtiles in byte ranges) — _proxy_to_host already
-    # forwards all request headers and the upstream status, and does not gzip.
-    'stezhka.arseniusgen.dev': {
-        'target':  'http://127.0.0.1:8470',
-        'enabled': True,
-        'timeout': 60,
-    },
-    # Template for future services — copy, rename, set enabled=True:
-    # 'service.arseniusgen.dev': {
-    #     'target':  'http://127.0.0.1:PORT',
-    #     'enabled': False,
-    #     'timeout': 60,
-    # },
-}
+# Keys starting with "_" are ignored, so "_comment" can hold notes.
+HOST_PROXY_FILE = os.getenv('HOST_PROXY_FILE', os.path.join(SECRETS_DIR, 'host_proxy.json'))
+
+
+def _load_host_proxy(path: str) -> dict[str, dict]:
+    try:
+        with open(path, encoding='utf-8') as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        print(f'Host proxy: {path} not found, no hosts are proxied')
+        return {}
+    except (OSError, ValueError) as e:
+        print(f'ERROR: Host proxy: cannot read {path}: {e} — no hosts are proxied')
+        return {}
+    if not isinstance(raw, dict):
+        print(f'ERROR: Host proxy: {path} must hold a JSON object — no hosts are proxied')
+        return {}
+    table: dict[str, dict] = {}
+    for host, entry in raw.items():
+        if host.startswith('_'):
+            continue
+        if not isinstance(entry, dict) or not isinstance(entry.get('target'), str):
+            print(f'ERROR: Host proxy: entry {host!r} has no "target", skipped')
+            continue
+        table[host.strip().lower()] = {
+            'target':  entry['target'].rstrip('/'),
+            'enabled': bool(entry.get('enabled', True)),
+            'timeout': int(entry.get('timeout', 60)),
+        }
+    on = [h for h, e in table.items() if e['enabled']]
+    print(f'Host proxy: {len(on)} of {len(table)} hosts enabled from {path}')
+    return table
+
+
+_HOST_PROXY: dict[str, dict] = _load_host_proxy(HOST_PROXY_FILE)
 
 # ── Max request body size for ANY host proxied above ────────────────────────
 # Applies to every entry in _HOST_PROXY uniformly (not configurable per-host
@@ -1555,6 +1563,10 @@ class RequestHandler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
 
     def log_message(self, format, *args):
+        # Skip the health-check thread's own /healthz ping (every 30 s).
+        if (getattr(self, 'path', '') == '/healthz'
+                and self.client_address[0] in ('127.0.0.1', '::1')):
+            return
         logging.info('HTTPS %s - %s', self.address_string(), format % args)
 
     def log_error(self, format, *args):

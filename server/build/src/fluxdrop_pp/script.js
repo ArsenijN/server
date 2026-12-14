@@ -7000,6 +7000,7 @@ function renderUploadTray() {
 
         let statusText = ul.status;
         if (ul.status === 'uploading') {
+            statusText = t('uploading');   // until the first speed/ETA sample
             const parts = [];
             if (ul.speed != null) parts.push(formatSpeed(ul.speed));
             if (ul.eta != null) parts.push(t('tray_eta', { t: formatEta(ul.eta) }));
@@ -9191,7 +9192,7 @@ async function openShareStats(token, name) {
         const rows = logs.length === 0
             ? `<tr><td colspan="3" style="padding:12px;color:#94a3b8;text-align:center">${t('shares_stats_no_accesses')}</td></tr>`
             : logs.map(l => `<tr style="border-top:1px solid #f1f5f9">
-                <td style="padding:8px 12px;font-size:13px">${l.accessed_at ? new Date(l.accessed_at).toLocaleString() : '?'}</td>
+                <td style="padding:8px 12px;font-size:13px">${l.accessed_at ? new Date(String(l.accessed_at).replace(' ', 'T') + 'Z').toLocaleString() : '?'}</td>
                 <td style="padding:8px 12px;font-size:13px">${l.username ? escapeHtml(l.username) : _anonSpan}</td>
                 <td style="padding:8px 12px;font-size:13px">${escapeHtmlAttr(_shareActionLabel(l.action))}</td>
             </tr>`).join('');

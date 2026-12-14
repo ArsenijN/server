@@ -5110,7 +5110,7 @@ class AuthHandler(SimpleHTTPRequestHandler):
                         <td style="padding:8px 12px 8px {12+pad}px">
                             <a href="{entry_url}" style="color:#3b82f6;text-decoration:none;font-weight:500">📁 {_h(name)}</a>
                         </td>
-                        <td style="padding:8px 12px;color:#94a3b8" id="fsz-{rel_from_base.replace('/','_')}">
+                        <td style="padding:8px 12px;color:#94a3b8" id="fsz-{_h(rel_from_base.replace('/','_'))}">
                             <span style="font-size:11px;color:#cbd5e1;cursor:pointer" onclick="loadShareFolderSize(this,{_js(size_url)})">{_t("sp_load_short")}</span>
                         </td>
                         <td style="padding:8px 12px;color:#94a3b8">{mtime}</td>
@@ -5154,17 +5154,18 @@ class AuthHandler(SimpleHTTPRequestHandler):
 
         # If we're looking at a sub-folder page, show only its contents; else show full tree from root
         list_root = target_fs if os.path.isdir(target_fs) else base_fs
-        if sub_path_clean and os.path.isdir(target_fs):
-            entries_html = build_rows(target_fs, indent=0)
-            # Back link
-            parent_url = _turl(("/share/" + token + "/" + "/".join(quote(seg, safe="") for seg in crumb_parts[:-1])).rstrip("/") if crumb_parts else f"/share/{token}")
-            back_row = f'<tr><td colspan="4" style="padding:6px 12px"><a href="{parent_url}" style="color:#64748b;text-decoration:none;font-size:13px">{_t("sp_parent")}</a></td></tr>'
-            entries_html = back_row + entries_html
-        else:
-            entries_html = build_rows(base_fs, indent=0)
+        in_subfolder = bool(sub_path_clean and os.path.isdir(target_fs))
+        entries_html = build_rows(target_fs if in_subfolder else base_fs, indent=0)
 
         if not entries_html:
             entries_html = f'<tr><td colspan="4" style="padding:16px;color:#94a3b8;text-align:center">{_t("sp_empty")}</td></tr>'
+
+        if in_subfolder:
+            # Back link (added after the empty check, so an empty sub-folder
+            # still says it's empty)
+            parent_url = _turl(("/share/" + token + "/" + "/".join(quote(seg, safe="") for seg in crumb_parts[:-1])).rstrip("/") if crumb_parts else f"/share/{token}")
+            back_row = f'<tr><td colspan="4" style="padding:6px 12px"><a href="{parent_url}" style="color:#64748b;text-decoration:none;font-size:13px">{_t("sp_parent")}</a></td></tr>'
+            entries_html = back_row + entries_html
 
         # --- Upload section ---
         upload_section = ""

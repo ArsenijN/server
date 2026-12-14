@@ -21,8 +21,8 @@ input:focus{border-color:#3b82f6}
   <h2 style="margin:0 0 6px;color:#1e293b;font-size:20px">{t:sp_login_required}</h2>
   <p style="color:#64748b;font-size:13px;margin:0 0 22px">{t:sp_login_needs_account}</p>
 
-  <input type="text"     id="usr" placeholder="{t:username}"  autocomplete="username">
-  <input type="password" id="pwd" placeholder="{t:password}"  autocomplete="current-password">
+  <input type="text"     id="usr" placeholder="{t:username}"  autocomplete="username" onkeydown="if(event.key==='Enter')doLogin()">
+  <input type="password" id="pwd" placeholder="{t:password}"  autocomplete="current-password" onkeydown="if(event.key==='Enter')doLogin()">
   <button class="btn" id="login-btn" onclick="doLogin()">{t:sp_login_continue}</button>
   <div class="err" id="err"></div>
 

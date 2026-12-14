@@ -45,6 +45,43 @@ variables, tables, etc.)
 
 ## Phase 0 -- Priority fixes (non-breaking, current version line)
 
+### Found in the 2026-12-13/14 check (not fixed yet)
+*From the live-server run of TESTING.md and the status page review. Fixed in
+the same check: share-page XSS, empty subfolder text, stats time in UTC, raw
+"uploading" label, Enter on the share login page (V0.22.0.60); status page
+uptime formula, incident text, SQL hint, legend (after .60, not deployed).*
+
+- [ ] **`.trash` is a normal folder for the file API** -- listed in the root
+and the move dialog; `POST /api/v1/upload/.trash` and `mkdir /.trash/x` work.
+Trash is left out of the quota (`_get_user_disk_usage`), so this is unlimited
+storage. Hide `.trash` from list / upload / mkdir / move / rename / copy
+targets
+- [ ] A multipart upload whose `filename="…"` contains a raw `"` answers 500
+(should be 400). Browsers send `%22`, so the app isn't affected
+- [ ] `/user/api.php` (CatBox API) is 404 on :443 -- `/user/` isn't in
+`_CDN_PROXY_PREFIXES` (`server_https.py`); works on :64800 only
+- [ ] Status page: an incident opens on a single failed sample and stays open
+while the server is off (nothing records the recovery), which gave 46-hour
+incidents. Open only after 2 failed samples in a row; close (or mark "server
+off") when sampling resumes after a gap
+- [ ] Status page: announcements without an expiry are shown forever (posts
+from September/November still on top). Hide posts older than ~30 days unless
+pinned, or add "show older"
+- [ ] Status page: the 7-day network outage list gets long (about 20 rows in
+a bad week) -- group by day, collapsed
+- [ ] Status page: "System uptime" (machine) vs "Server uptime" (process) read
+as the same thing -- rename to "Machine up for" / "FluxDrop running for"
+- [ ] Status page: the banner says "All Systems Operational" right after a
+multi-hour outage -- show "Recovered N min ago" for a while
+- [ ] Status page admin can't be reached when the ISP is down: from the LAN
+the domain points at the public IP. Document the LAN way in the Wiki
+(`https://<LAN-IP>:64800/status`, or a hosts entry), or add a LAN DNS
+override on the router
+- [ ] System drive at 88.6% (status page, 2026-12-13) -- clean up or grow it
+before it hits the 90% warning
+- [ ] `~/credentials_testing_token` expired; `tests/prod/` scripts give 401
+until it holds a fresh token (log in with the test account)
+
 - [x] Backend doesn't always save all received chunks: after pausing the
 upload, a chunk that was successfully sent may not be saved (unACK issue?).
 Not related to internet conditions AFAIK; recheck after the recent proxy fixes
@@ -93,6 +130,17 @@ effective date, then bump `policies/versions.json`
 
 ## Phase 0 -- Frontend V1 fixes (low effort)
 
+- [ ] Contrast (axe, light mode): folder names and the breadcrumb root
+`#3b82f6` on white = 3.67:1; folder size cells `#94a3b8` = 2.56:1. Share
+manager chip counts fail in both themes (2.96–4.05:1). `/status`: `region`
+rule on `#admin-pill`
+- [ ] Esc doesn't close the upload queue window (`#upload-queue-panel` is
+missing from the Escape handler in `script.js`)
+- [ ] Restore onto a taken name, then typing another taken name: the message
+ends with "Відновити під іншою назвою:" but has only an OK button
+- [ ] Folder uploads go in reverse order (f40, f39, … f01)
+- [ ] Share manager skeleton cards have near-white borders in dark mode
+
 - [ ] File preview modal may blink with light when it doesn't keep up when file
 loads/decodes
   - Likely cause found, fixed, needs testing: PDF previews were an iframe with
@@ -108,20 +156,20 @@ is present
   - Done, needs testing: hidden on touch-only devices (no fine pointer and
   no hover anywhere); multi-item actions stay in the long-press menu
 - [ ] Add animation for file copy when task is executed (button pressed)
-- [ ] Info panel title showed 📁/📄 like an item name -- now ℹ️ (V0.22.0.30),
-needs testing
-- [ ] Profile menu opened under the Info panel -- opening it now closes the
-panel (V0.22.0.30), needs testing
+- [x] Info panel title showed 📁/📄 like an item name -- now ℹ️ (V0.22.0.30),
+confirmed on the live server 2026-12-13
+- [x] Profile menu opened under the Info panel -- opening it now closes the
+panel (V0.22.0.30), confirmed on the live server 2026-12-13
 - [ ] Selection bar items were on separate lines (V0.22.0.25 regression) --
 fixed V0.22.0.30, needs testing
 - [ ] Dark mode buttons too light for white text (~2.5:1) -- now `#2563eb`
 (~5.2:1, WCAG AA) in V0.22.0.30, needs testing; the selection bar's Trash /
 Clear are red / grey again in dark mode
 - [ ] Add loading wheels/bars to:
-  - [ ] Stats button for shared links manager -- Done, needs testing
-  - [ ] Profile infos -- Done, needs testing (quota card and account line)
-- [ ] Fix i18n in error-related pages -- share expired / not found / login
-pages are translated on the server since V0.22.0.20; needs testing
+  - [x] Stats button for shared links manager -- confirmed 2026-12-13
+  - [x] Profile infos -- confirmed 2026-12-13 (quota card and account line)
+- [x] Fix i18n in error-related pages -- share expired / not found / login
+pages are translated on the server since V0.22.0.20; confirmed 2026-12-13
 
 ---
 

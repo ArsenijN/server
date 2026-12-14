@@ -26,6 +26,14 @@ Needs `./build.sh`, sync and a backend restart.
   "Вивантаження…", not the raw word `uploading`
 - [ ] "Require account" share login page: Enter in the password field logs
   in (before, only the button did)
+- [ ] `/status` (changed after .60): the uptime number is well below 100%
+  after the December ISP outages, with "Server" and "Internet" under it; it
+  stays the same after the 30-second refresh; days with outages are
+  yellow/purple; incidents read "Not answering: HTTPS · …"; no SQL line
+  under the message board; the legend isn't overlapping. Checked locally on
+  a test database only
+- [ ] After a backend restart, the next day's bar doesn't turn yellow for a
+  normal restart (only silences over ~11 minutes count)
 
 ## Needs server access (SSH / logs)
 I can do these myself if you load the key (`ssh-add ~/DebianServerKey`
@@ -129,26 +137,6 @@ confirm that a touch screen shows no selection bar.
 - [ ] Two folders uploading, the first one finished: closing the tab still
   warns "leave page?" (checked only while both were running)
 
-## Problems found on 2026-12-13 (not fixed; your call)
-- **`.trash` is a normal folder for the file API.** It's listed in the root
-  and in the move dialog, and `POST /api/v1/upload/.trash` and
-  `mkdir /.trash/x` work. Trash is left out of the quota (`server_cdn.py`
-  `_get_user_disk_usage`), so anything put there directly is unlimited,
-  quota-free storage. Hide `.trash` from list / upload / mkdir / move /
-  rename / copy targets.
-- **axe in light mode** (dark mode is clean except the chips below):
-  folder names and the breadcrumb root `#3b82f6` on white = 3.67:1; folder
-  size cells `#94a3b8` = 2.56:1. Share manager filter chip counts fail in both
-  themes (2.96–4.05:1). `/status`: `region` on `#admin-pill`.
-- Esc doesn't close the upload queue window (`#upload-queue-panel` is
-  missing from the Escape handler in `script.js`).
-- Restore onto a taken name, then typing another taken name: the message
-  ends with "Відновити під іншою назвою:" but has only an OK button. After
-  OK you press Restore again.
-- Folder uploads go in reverse order (f40, f39, … f01).
-- Share manager loading placeholders in dark mode: the skeleton cards have
-  near-white borders.
-- A multipart upload whose `filename="…"` contains a raw `"` answers 500
-  (should be 400). Browsers send `%22`, so the app isn't affected.
-- `~/credentials_testing_token` has expired: the `tests/prod/` scripts fail
-  with 401 until it holds a fresh token.
+## Problems found on 2026-12-13
+Moved to `TODO.md` → Phase 0 ("Found in the 2026-12-13/14 check") and
+"Frontend V1 fixes".

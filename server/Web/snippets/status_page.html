@@ -290,6 +290,21 @@ header {
   font-weight: 700;
   color: var(--green);
 }
+.uptime-pct.warn { color: var(--yellow); }
+.uptime-pct.crit { color: var(--red); }
+.uptime-legend { display:flex; gap:8px; align-items:center; margin-top:12px; font-size:10px; color:var(--muted); flex-wrap:wrap; }
+.uptime-legend .lg-bar { display:flex; flex-direction:column; gap:2px; width:8px; height:46px; flex-shrink:0; }
+.uptime-legend .lg-bar > div { flex:1; background:var(--border2); border-radius:1px; transition:background 0.4s; }
+.uptime-legend .lg-names { display:flex; flex-direction:column; justify-content:space-between; height:46px; line-height:10px; font-size:9px; }
+.uptime-legend .lg-keys { display:flex; flex-direction:column; gap:6px; margin-left:12px; }
+.uptime-legend .lg-keys > div { display:flex; align-items:center; gap:5px; flex-wrap:wrap; }
+.uptime-legend .lg-k { min-width:110px; color:var(--text); opacity:.8; }
+.uptime-legend i { width:8px; height:8px; border-radius:1px; display:inline-block; margin-left:6px; }
+.uptime-split {
+  display: flex; gap: 16px; justify-content: flex-end;
+  margin: -8px 0 12px; font-size: 11px; color: var(--muted);
+}
+.uptime-split b { color: var(--text); font-weight: 600; }
 .uptime-history {
   overflow-x: auto;
   overflow-y: hidden;
@@ -884,7 +899,11 @@ footer a:hover { text-decoration: underline; }
     <div class="uptime-section">
       <div class="uptime-header">
         <div class="uptime-title">FluxDrop CDN</div>
-        <div class="uptime-pct"><span id="uptime-pct">{uptime_pct}%</span> uptime</div>
+        <div class="uptime-pct {uptime_cls}" id="uptime-pct-box" title="Share of time the site was reachable from the internet, over the last {uptime_window_days} days. Counts server faults, time the server was off, and internet outages."><span id="uptime-pct">{uptime_pct}%</span> uptime</div>
+      </div>
+      <div class="uptime-split">
+        <span title="HTTP, HTTPS and database answering, and the server running">Server <b id="uptime-server-pct">{uptime_server_pct}%</b></span>
+        <span title="Internet connection of the server (external outages)">Internet <b id="uptime-net-pct">{uptime_net_pct}%</b></span>
       </div>
       <div class="uptime-history" id="uptime-history">
         <div class="uptime-bars" id="uptime-bars">
@@ -896,30 +915,22 @@ footer a:hover { text-decoration: underline; }
         <span>today</span>
       </div>
       <!-- legend: mini bar beside 4 labelled rows -->
-      <div style="display:flex;gap:8px;align-items:center;margin-top:10px;font-size:10px;color:var(--muted)">
-        <span style="font-size:9px;letter-spacing:0.5px;color:var(--muted);margin-right:2px">Each bar:</span>
-        <div style="display:flex;flex-direction:column;gap:1px;width:7px;height:28px;flex-shrink:0" title="Current service status">
-          <div id="legend-http-seg"  style="flex:1;background:var(--border2);border-radius:1px;transition:background 0.4s"></div>
-          <div id="legend-https-seg" style="flex:1;background:var(--border2);border-radius:1px;transition:background 0.4s"></div>
-          <div id="legend-db-seg"    style="flex:1;background:var(--border2);border-radius:1px;transition:background 0.4s"></div>
-          <div id="legend-net-seg"   style="flex:1;background:var(--border2);border-radius:1px;transition:background 0.4s"></div>
+      <div class="uptime-legend">
+        <div class="lg-bar" title="Right now">
+          <div id="legend-http-seg"></div><div id="legend-https-seg"></div>
+          <div id="legend-db-seg"></div><div id="legend-net-seg"></div>
         </div>
-        <div style="display:grid;grid-template-rows:repeat(4,7px);gap:1px;align-items:center">
-          <div style="display:flex;align-items:center;gap:5px;white-space:nowrap">
-            <span style="min-width:30px">HTTP</span>
-            <span style="width:7px;height:7px;background:var(--green);border-radius:1px;display:inline-block"></span><span>ok</span>
-            <span style="width:7px;height:7px;background:var(--yellow);border-radius:1px;display:inline-block;margin-left:3px"></span><span>partial</span>
-            <span style="width:7px;height:7px;background:var(--red);border-radius:1px;display:inline-block;margin-left:3px"></span><span>down</span>
-            <span style="width:7px;height:7px;background:var(--border2);border-radius:1px;display:inline-block;margin-left:3px"></span><span>no data</span>
-          </div>
-          <div style="display:flex;align-items:center"><span style="min-width:30px">HTTPS</span></div>
-          <div style="display:flex;align-items:center"><span style="min-width:30px">DB</span></div>
-          <div style="display:flex;align-items:center;gap:5px;white-space:nowrap">
-            <span style="min-width:30px">NET</span>
-            <span style="width:7px;height:7px;background:#06b6d4;border-radius:1px;display:inline-block"></span><span>ok</span>
-            <span style="width:7px;height:7px;background:var(--orange);border-radius:1px;display:inline-block;margin-left:3px"></span><span>partial</span>
-            <span style="width:7px;height:7px;background:#a855f7;border-radius:1px;display:inline-block;margin-left:3px"></span><span>outage</span>
-          </div>
+        <div class="lg-names"><span>HTTP</span><span>HTTPS</span><span>DB</span><span>NET</span></div>
+        <div class="lg-keys">
+          <div><span class="lg-k">HTTP · HTTPS · DB</span>
+            <i style="background:var(--green)"></i>ok
+            <i style="background:var(--yellow)"></i>partial / server off
+            <i style="background:var(--red)"></i>down
+            <i style="background:var(--border2)"></i>no data</div>
+          <div><span class="lg-k">NET (internet)</span>
+            <i style="background:#06b6d4"></i>ok
+            <i style="background:var(--orange)"></i>partial
+            <i style="background:#a855f7"></i>outage</div>
         </div>
       </div>
     </div>
@@ -968,8 +979,7 @@ footer a:hover { text-decoration: underline; }
       {board_rows_html}
     </div>
     <div style="margin-top:8px;font-size:10px;color:var(--muted)">
-      Admin-posted notices. To add an entry run:
-      <code style="font-family:var(--mono);background:var(--surface);padding:2px 6px;border-radius:3px;border:1px solid var(--border)">INSERT INTO message_board (level,title,body) VALUES ('info','Your title','Optional details');</code>
+      Notices posted by the administrator.
     </div>
   </div>
 
@@ -1048,7 +1058,7 @@ function _fmtUtc(s) {
   function netSegClass(nd, hasData) {
     if (!nd && !hasData) return 'net-nodata';
     if (!nd || nd.outage_count === 0) return 'net-ok';
-    if (nd.total_downtime_sec >= 300) return 'net-down';
+    if (nd.total_downtime_sec >= 3600) return 'net-down';   // 1 h+; shorter = partial
     return 'net-partial';
   }
 
@@ -1074,9 +1084,15 @@ function _fmtUtc(s) {
       </div>`;
     }
     const n       = h.sample_count || 0;
-    const httpCls = segClass(h.http_down_n  || 0, n);
-    const httpsCls= segClass(h.https_down_n || 0, n);
-    const dbCls   = segClass(h.db_down_n    || 0, n);
+    let httpCls = segClass(h.http_down_n  || 0, n);
+    let httpsCls= segClass(h.https_down_n || 0, n);
+    let dbCls   = segClass(h.db_down_n    || 0, n);
+    // Time with no samples at all (server off) — samples alone look all green.
+    if (h.server_pct != null && h.server_pct < 100) {
+      if (httpCls === 'ok') httpCls = 'partial';
+      if (httpsCls === 'ok') httpsCls = 'partial';
+      if (dbCls === 'ok') dbCls = 'partial';
+    }
     const pctStr  = h.uptime_pct != null ? ` (${h.uptime_pct}%)` : '';
     const STATUS  = { ok:'Operational', degraded:'Degraded', down:'Down' };
     const netInfo = netOuts ? ` · NET:${netOuts} outage(s)` : '';
@@ -1442,12 +1458,14 @@ function _fmtUtc(s) {
 
       // Uptime %
       const pctEl = document.getElementById('uptime-pct');
-      if (pctEl && d.history) {
-        const sampled = d.history.filter(h => h.status !== 'no_data');
-        if (sampled.length) {
-          const okDays = sampled.filter(h => h.status === 'ok').length;
-          pctEl.textContent = (okDays / sampled.length * 100).toFixed(2) + '%';
-        }
+      if (pctEl && d.uptime && d.uptime.pct != null) {
+        pctEl.textContent = d.uptime.pct.toFixed(2) + '%';
+        const box = document.getElementById('uptime-pct-box');
+        if (box) box.className = 'uptime-pct ' + (d.uptime.pct >= 99.9 ? 'ok' : d.uptime.pct >= 99 ? 'warn' : 'crit');
+        const sEl = document.getElementById('uptime-server-pct');
+        const nEl = document.getElementById('uptime-net-pct');
+        if (sEl) sEl.textContent = d.uptime.server_pct.toFixed(2) + '%';
+        if (nEl) nEl.textContent = d.uptime.net_pct.toFixed(2) + '%';
       }
 
       // Server uptime counter

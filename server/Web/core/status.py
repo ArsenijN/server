@@ -1,4 +1,4 @@
-import os, time, threading, logging, json, socket, ssl
+import os, re, time, threading, logging, json, socket, ssl
 from datetime import datetime, timedelta
 from core.db import _db_connect
 from core.net_monitor import _net_monitor_state, _get_net_outages, _get_net_history_by_day, _net_state_lock
@@ -406,7 +406,7 @@ def _get_recent_incidents(limit: int = 20) -> list:
             'resolved_at': resolved_at,
             'severity': severity,
             'cause': cause,
-            'detail': detail,
+            'detail': _humanize_incident_detail(detail),
             'duration_str': duration_str,
             'is_open': is_open,
         })
@@ -521,7 +521,154 @@ def _get_status_history(days: int = 90) -> list:
                 'causes': [], 'http_down_n': 0, 'https_down_n': 0, 'db_down_n': 0,
                 'mem_max': 0, 'disk_max': 0,
             })
+    _apply_uptime_to_history(result, _compute_uptime(days))
     return result
+
+_SNAPSHOT_INTERVAL = 300          # seconds between status_snapshots rows
+_SNAPSHOT_GAP_LIMIT = 2 * _SNAPSHOT_INTERVAL + 60   # longer silence = server was off
+
+
+def _merge_intervals(iv: list) -> list:
+    iv = sorted((a, b) for a, b in iv if b > a)
+    out = []
+    for a, b in iv:
+        if out and a <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return out
+
+
+def _overlap(iv: list, lo: float, hi: float) -> float:
+    return sum(max(0.0, min(b, hi) - max(a, lo)) for a, b in iv)
+
+
+def _compute_uptime(days: int = 90) -> dict:
+    """Time-based availability over the last `days` days.
+
+    A second counts as down when any of these is true:
+      * a status sample said the server was not fully OK (HTTP/HTTPS/DB);
+      * there were no samples at all for longer than _SNAPSHOT_GAP_LIMIT
+        (process or machine was off — silence is not uptime);
+      * an external connectivity outage (net_outages) was in progress, i.e.
+        visitors from the internet could not reach the server.
+
+    The window starts at the first sample inside the period, so a young
+    install is not penalised for days before it existed.
+
+    Returns {pct, server_pct, net_pct, window_sec, down_sec, server_down_sec,
+             net_down_sec, intervals, server_intervals, net_intervals}.
+    Percentages are None when there is no data.
+    """
+    now = time.time()
+    lo = now - days * 86400
+    try:
+        with _db_connect() as conn:
+            samples = conn.execute(
+                """SELECT CAST(strftime('%s', sampled_at) AS REAL), status
+                   FROM status_snapshots
+                   WHERE sampled_at >= datetime('now', ? || ' days')
+                   ORDER BY sampled_at""",
+                (f'-{days}',)
+            ).fetchall()
+            outages = conn.execute(
+                """SELECT started_at, COALESCE(ended_at, ?) FROM net_outages
+                   WHERE COALESCE(ended_at, ?) >= ?""",
+                (now, now, lo)
+            ).fetchall()
+    except Exception:
+        samples, outages = [], []
+
+    empty = {'pct': None, 'server_pct': None, 'net_pct': None, 'window_sec': 0,
+             'down_sec': 0, 'server_down_sec': 0, 'net_down_sec': 0,
+             'intervals': [], 'server_intervals': [], 'net_intervals': []}
+    if not samples:
+        return empty
+
+    start = max(lo, samples[0][0])
+    window = now - start
+    if window <= 0:
+        return empty
+
+    srv = []
+    for i, (t, st) in enumerate(samples):
+        nxt = samples[i + 1][0] if i + 1 < len(samples) else now
+        span = nxt - t
+        if span > _SNAPSHOT_GAP_LIMIT:
+            # This sample covers one interval after it; the next one covers
+            # one interval before it (the worker sleeps before its first
+            # sample, so the process was already running then). The rest is
+            # silence: the server was off.
+            if st != 'ok':
+                srv.append((t, t + _SNAPSHOT_INTERVAL))
+            end = nxt - _SNAPSHOT_INTERVAL if i + 1 < len(samples) else nxt
+            srv.append((t + _SNAPSHOT_INTERVAL, end))
+        elif st != 'ok':
+            srv.append((t, nxt))
+    net = [(max(a, start), min(b, now)) for a, b in outages]
+
+    srv_m, net_m = _merge_intervals(srv), _merge_intervals(net)
+    all_m = _merge_intervals([tuple(x) for x in srv_m + net_m])
+    srv_down = _overlap(srv_m, start, now)
+    net_down = _overlap(net_m, start, now)
+    all_down = _overlap(all_m, start, now)
+
+    def _p(down):
+        return round(max(0.0, 100 - down / window * 100), 2)
+
+    return {'pct': _p(all_down), 'server_pct': _p(srv_down), 'net_pct': _p(net_down),
+            'window_sec': round(window), 'down_sec': round(all_down),
+            'server_down_sec': round(srv_down), 'net_down_sec': round(net_down),
+            'intervals': all_m, 'server_intervals': srv_m, 'net_intervals': net_m}
+
+
+def _apply_uptime_to_history(history: list, up: dict) -> None:
+    """Replace each day's sample-ratio uptime_pct with time-based values.
+
+    Adds server_pct / net_pct per day, and marks a day 'degraded' when it had
+    downtime that the samples alone did not show (silence or a net outage).
+    """
+    if not up.get('window_sec'):
+        return
+    now = time.time()
+    first = now - up['window_sec']
+    for h in history:
+        if h['status'] == 'no_data' and not up['intervals']:
+            continue
+        d0 = datetime.fromisoformat(h['date']).timestamp()
+        d1 = d0 + 86400
+        lo, hi = max(d0, first), min(d1, now)
+        if hi <= lo:
+            continue
+        span = hi - lo
+        all_d = _overlap(up['intervals'], lo, hi)
+        srv_d = _overlap(up['server_intervals'], lo, hi)
+        net_d = _overlap(up['net_intervals'], lo, hi)
+        h['uptime_pct'] = round(100 - all_d / span * 100, 2)
+        h['server_pct'] = round(100 - srv_d / span * 100, 2)
+        h['net_pct'] = round(100 - net_d / span * 100, 2)
+        h['down_sec'] = round(all_d)
+        if h['status'] == 'no_data' and all_d >= span - 1:
+            h['status'] = 'down'
+        elif h['status'] == 'ok' and all_d >= 60:
+            h['status'] = 'degraded'
+
+
+def _humanize_incident_detail(detail: str) -> str:
+    """'http_up=True, https_up=False, db_ok=True, mem=41%, disk=88%'
+    -> 'Not answering: HTTPS · memory 41% · disk 88%'. Unknown text is kept."""
+    kv = dict(re.findall(r'(\w+)=([^,]+)', detail or ''))
+    if not kv or 'http_up' not in kv:
+        return detail
+    names = {'http_up': 'HTTP', 'https_up': 'HTTPS', 'db_ok': 'database'}
+    failed = [n for k, n in names.items() if kv.get(k, 'True').strip() == 'False']
+    parts = ['Not answering: ' + ', '.join(failed)] if failed else []
+    if 'mem' in kv:
+        parts.append(f"memory {kv['mem'].strip()}")
+    if 'disk' in kv:
+        parts.append(f"disk {kv['disk'].strip()}")
+    return ' · '.join(parts)
+
 
 def _build_status_page() -> str:
     """Collect all system metrics and render the status HTML page."""
@@ -710,21 +857,17 @@ def _build_status_page() -> str:
     history = _get_status_history(total_days)   # newest-first list of dicts
     net_day_hist = _get_net_history_by_day(total_days)  # {date_str: {outage_count, total_downtime_sec}}
 
-    # Overall uptime % = ok samples / total samples (time-accurate, not day-granular)
-    total_samples = sum(h['sample_count'] for h in history if h['status'] != 'no_data')
-    if total_samples:
-        ok_samples = sum(
-            round(h['uptime_pct'] / 100 * h['sample_count'])
-            for h in history
-            if h['status'] != 'no_data' and h['uptime_pct'] is not None
-        )
-        uptime_pct = round(ok_samples / total_samples * 100, 2)
-    else:
-        # Fall back to process uptime proxy if we have no history yet
-        days_up = min(int(srv_uptime_secs / 86400), total_days)
-        uptime_pct = round(days_up / total_days * 100, 2) if days_up > 0 else round(
-            srv_uptime_secs / (total_days * 86400) * 100, 2)
-        uptime_pct = min(uptime_pct, 100.0)
+    # Overall uptime % — time-based: failed samples, silent gaps (server off)
+    # and external network outages all count as downtime. See _compute_uptime.
+    _up = _compute_uptime(total_days)
+    def _fmt_pct(v):
+        return f'{(100.0 if v is None else v):.2f}'
+    uptime_pct = _fmt_pct(_up['pct'])
+    uptime_server_pct = _fmt_pct(_up['server_pct'])
+    uptime_net_pct = _fmt_pct(_up['net_pct'])
+    _pv = 100.0 if _up['pct'] is None else _up['pct']
+    uptime_cls = 'ok' if _pv >= 99.9 else ('warn' if _pv >= 99.0 else 'crit')
+    uptime_window_days = max(1, round(_up['window_sec'] / 86400)) if _up['window_sec'] else 0
 
     # Build bars — history[0] = today (rightmost bar)
     # Each bar is a column of 3 .uptime-seg divs: HTTP (top), HTTPS (middle), DB (bottom).
@@ -761,6 +904,11 @@ def _build_status_page() -> str:
             http_cls  = _seg_class(h.get('http_down_n',  0), n)
             https_cls = _seg_class(h.get('https_down_n', 0), n)
             db_cls    = _seg_class(h.get('db_down_n',    0), n)
+            if h.get('server_pct') is not None and h['server_pct'] < 100:
+                # server was off for part of the day: samples alone look all green
+                http_cls  = 'partial' if http_cls  == 'ok' else http_cls
+                https_cls = 'partial' if https_cls == 'ok' else https_cls
+                db_cls    = 'partial' if db_cls    == 'ok' else db_cls
             pct_str   = f" ({h['uptime_pct']}%)" if h['uptime_pct'] is not None else ''
             title     = (f"{h['date']}: {TITLE[st]}{pct_str} · "
                          f"HTTP:{http_cls} HTTPS:{https_cls} DB:{db_cls}")
@@ -770,7 +918,7 @@ def _build_status_page() -> str:
             if not _nd and n == 0: net_cls = 'net-nodata'
             elif not _nd:          net_cls = 'net-ok'
             elif net_outs == 0:    net_cls = 'net-ok'
-            elif net_down >= 300: net_cls = 'net-down'
+            elif net_down >= 3600: net_cls = 'net-down'   # 1 h+; shorter = partial
             else:                 net_cls = 'net-partial'
             net_title = f'{net_outs} outage(s), {net_down}s total' if net_outs else 'ok'
             bars.append(
@@ -923,7 +1071,9 @@ def _build_status_page() -> str:
         db_ind=db_ind, db_status=db_status, db_size_str=db_size_str,
         ssl_ind=ssl_ind, ssl_status=ssl_status, ssl_detail=ssl_detail,
         # uptime
-        uptime_pct=uptime_pct,
+        uptime_pct=uptime_pct, uptime_server_pct=uptime_server_pct,
+        uptime_net_pct=uptime_net_pct, uptime_window_days=uptime_window_days,
+        uptime_cls=uptime_cls,
         uptime_bars_html=uptime_bars_html,
         # network
         net_rx=net_rx, net_tx=net_tx,

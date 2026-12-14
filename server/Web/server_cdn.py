@@ -167,7 +167,7 @@ from core.shares import _get_share, _get_shares_for_user, _create_share, _update
 from core.trash import _trash_size_used, _trash_list, _trash_retention_days, _move_to_trash, _trash_restore, _trash_delete_permanent, RestoreConflict, \
     _trash_purge_expired, _user_trash_root, trashed_roots, is_in_trash
 from core.net_monitor import _get_net_history_by_day, _net_state_lock, _net_monitor_state, _get_net_outages, _net_monitor_worker, _reconcile_open_outages
-from core.status import _build_status_page, _get_status_history, _get_recent_incidents, _get_message_board, _record_status_snapshot, _dir_cache_get, _dir_cache_get_ex, _probe_tcp, _probe_tls, _fmt_bytes
+from core.status import _build_status_page, _get_status_history, _compute_uptime, _get_recent_incidents, _get_message_board, _record_status_snapshot, _dir_cache_get, _dir_cache_get_ex, _probe_tcp, _probe_tls, _fmt_bytes
 from core.quota import _compute_dynamic_quota, _quota_updater_thread, _check_server_space
 from core.auth import _hash_session_token, _prepare_password, hash_password, send_verification_email, _sha256_hash, _validate_download_token, \
     _mint_download_token, _purge_expired_download_tokens, DOWNLOAD_TOKEN_TTL_SECONDS, _update_token_progress
@@ -2118,6 +2118,8 @@ class AuthHandler(SimpleHTTPRequestHandler):
             'fluxdrop_files': fluxdrop_files,
             'catbox_files': catbox_files,
             'history': history,
+            'uptime': {k: v for k, v in _compute_uptime(90).items()
+                       if not k.endswith('intervals')},
             'incidents': _get_recent_incidents(10),
             'board': _get_message_board(5),
             'net_ok':         _s_net_ok,
@@ -8173,7 +8175,7 @@ def _token_purge_worker():
                     with _socket.create_connection(('127.0.0.1', port), timeout=1): return True
                 except Exception: return False
             _http  = _p(HTTP_PORT)
-            _https = _p(HTTPS_PORT)
+            _https = _probe_tls(HTTPS_PORT)   # same check as the live page
             _db_ok = True
             try:
                 with _db_connect() as _c: _c.execute("SELECT 1")

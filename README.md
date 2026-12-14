@@ -1,4 +1,4 @@
-# FluxDrop & server `v0.22.0.60`
+# FluxDrop & server `v0.22.0.61`
 Self-hosted file hosting (FluxDrop) plus the rest of my home server, in one
 repo. Anyone can use it.
 
@@ -216,6 +216,27 @@ repo. Anyone can use it.
   back). A small accidental scroll no longer closes the long-press menu
 - Docs: the README implied FluxDrop encrypts stored files — it doesn't
   (HTTPS only); said plainly now, also in the Privacy Policy draft
+- **Security:** a folder name ran as HTML on that folder's public share page
+  (it went unescaped into an element id); escaped now
+- Share page of a folder: an empty subfolder showed only the "back" row,
+  without the "This folder is empty" text
+- Link statistics showed the visit time in UTC as if it were local time
+- Upload tray: a file that had just started showed the raw word "uploading"
+  until the first speed sample; it says "Uploading…" / "Вивантаження…" now
+- Share login page (link needs an account): Enter in the username or
+  password field signs in, like the button
+- Status page: the uptime number ignored internet outages and the time the
+  server was off, so it said 100% during multi-hour outages (and the page
+  then replaced it with a third formula — the share of "all-OK" days). Now
+  it's time-based: failed checks, silences longer than ~11 minutes (server
+  off) and internet outages all count as downtime, from the first recorded
+  sample. "Server" and "Internet" are shown separately under it, the number
+  turns yellow below 99.9% and red below 99%, and days with server-off time
+  show yellow. A day's internet bar is "outage" only from 1 hour of outages
+  (was 5 minutes). Incidents read "Not answering: HTTPS · memory 41% · disk
+  88%" instead of `http_up=True, https_up=False, …`; the public page no
+  longer shows an SQL command for posting to the message board; the legend
+  no longer overlaps
 
 ### Server (backend)
 **Added**
@@ -355,6 +376,11 @@ repo. Anyone can use it.
   stalled. Uploads are now passed on in 256 KB pieces. If the client drops
   mid-upload, the backend request fails at once instead of waiting up to
   15 minutes, and the connection is closed
+- Uptime history recorded HTTPS as up when only the TCP port answered; it
+  now does a TLS handshake, the same check the status page uses.
+  `/api/v1/status.json` has a new `uptime` object (`pct`, `server_pct`,
+  `net_pct`, `window_sec`, `down_sec`, …), and each `history` day has
+  time-based `uptime_pct` plus `server_pct` / `net_pct`
 
 ### Known issues
 - Most fixes above are tested on the live server; what's left is listed in
@@ -373,6 +399,10 @@ repo. Anyone can use it.
   the current code
 - Drafted Privacy Policy and Terms of Service v0.1.0 (English and Ukrainian)
   in `policies/`; not active until `versions.json` is bumped
+- `TESTING.md` now lists only what still needs a person (admin account,
+  SSH, real phone, inbox, very big files); everything else was checked on
+  the live server on 2026-12-13. Found-but-unfixed problems moved to
+  `TODO.md`
 
 <details>
 <summary>Older releases</summary>

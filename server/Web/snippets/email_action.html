@@ -8,28 +8,28 @@
 
     <div style="padding:28px 32px">
       <p style="margin:0 0 12px">{t:email_hello} <strong>{username}</strong>,</p>
-      <p style="margin:0 0 4px">{t:email_thanks}</p>
-      <p style="color:#475569;font-size:14px;margin:0 0 4px">{t:email_after}</p>
+      <p style="margin:0 0 4px">{intro}</p>
+      <p style="color:#475569;font-size:14px;margin:0 0 4px">{after}</p>
 
       <p style="text-align:center;margin:26px 0">
-        <a href="{verification_link}"
+        <a href="{link}"
            style="display:inline-block;background:#3b82f6;color:#ffffff;padding:13px 32px;border-radius:8px;text-decoration:none;font-weight:600;font-size:15px">
-           {t:email_verify_btn}
+           {button}
         </a>
       </p>
 
       <p style="color:#64748b;font-size:13px;margin:0 0 4px">{t:email_paste}</p>
       <p style="margin:0 0 20px;word-break:break-all">
-        <a href="{verification_link}" style="color:#3b82f6;font-size:13px">{verification_link}</a>
+        <a href="{link}" style="color:#3b82f6;font-size:13px">{link}</a>
       </p>
 
       <div style="border-top:1px solid #f1f5f9;margin:0 0 16px"></div>
 
-      <p style="color:#64748b;font-size:13px;margin:0">{t:email_expires}</p>
+      <p style="color:#64748b;font-size:13px;margin:0">{expires}</p>
     </div>
 
     <div style="padding:18px 32px;background:#f8fafc;border-top:1px solid #f1f5f9">
-      <p style="color:#94a3b8;font-size:12px;margin:0 0 8px">{t:email_why}</p>
+      <p style="color:#94a3b8;font-size:12px;margin:0 0 8px">{why}</p>
       {support_html}
       <p style="color:#94a3b8;font-size:12px;margin:0">FluxDrop &middot; {t:email_tagline}</p>
     </div>

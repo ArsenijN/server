@@ -35,6 +35,13 @@ Needs `./build.sh`, sync and a backend restart.
 - [ ] After a backend restart, the next day's bar doesn't turn yellow for a
   normal restart (only silences over ~11 minutes count)
 
+## Accounts (after the next deploy; needs a real inbox)
+`tests/local/auth_flow.py` (server) and `tests/local/ui_auth.mjs` (Firefox)
+cover the logic with captured emails and a fake Google.
+- [ ] Reset, sign-up and email-change emails arrive and look right in Gmail,
+  in both languages
+- [ ] "Continue with Google" with the real client, once `google.env` is there
+
 ## Needs server access (SSH / logs)
 I can do these myself if you load the key (`ssh-add ~/DebianServerKey`
 into the desktop agent); they're read-only.

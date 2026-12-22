@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FluxDrop</title>
+<link rel="icon" type="image/png" sizes="64x64" href="/fluxdrop_pp/icon-64.png">
+<link rel="stylesheet" href="/fluxdrop_pp/assets/Inter.css">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<style>
+*{box-sizing:border-box}
+body{font-family:Inter,sans-serif;background:#f0f9ff;min-height:100vh;margin:0;padding:24px 16px;color:#1e293b;display:flex;align-items:center;justify-content:center}
+.card{background:white;border-radius:16px;box-shadow:0 4px 24px rgba(0,0,0,.1);padding:32px 28px;max-width:480px;width:100%;text-align:center;animation:in .22s cubic-bezier(.22,1,.36,1)}
+@keyframes in{from{opacity:0;transform:translateY(8px) scale(.98)}to{opacity:1;transform:none}}
+h1{margin:0 0 8px;font-size:22px}
+.muted{color:#64748b;font-size:13px;line-height:1.6;margin:0}
+.lead{color:#475569;font-size:14px;margin:0 0 20px}
+.btn{display:inline-flex;align-items:center;gap:8px;padding:12px 28px;border:none;border-radius:9px;font-size:15px;font-weight:600;cursor:pointer;font-family:inherit;text-decoration:none}
+.btn:disabled{opacity:.65;cursor:default}
+.btn-main{background:#3b82f6;color:white}
+.btn-main:hover:not(:disabled){background:#2563eb}
+.btn-small{padding:5px 12px;font-size:12px;border-radius:7px;background:#fee2e2;color:#b91c1c;margin-top:8px}
+.who{background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px 16px;margin:24px 0 16px;text-align:left}
+.who strong{color:#1e293b;word-break:break-all}
+.spin{width:16px;height:16px;border:2px solid rgba(255,255,255,.45);border-top-color:white;border-radius:50%;animation:sp .8s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+.err{display:none;margin-top:14px;padding:9px 12px;border-radius:8px;font-size:13px;background:#fef2f2;color:#b91c1c}
+.confirm-box{display:none;margin-top:10px;font-size:13px;color:#475569}
+.langs{position:absolute;top:14px;right:14px;display:flex;gap:2px}
+.langs button{border:none;background:none;padding:3px 7px;border-radius:6px;font-size:12px;font-weight:600;color:#94a3b8;cursor:pointer;font-family:inherit}
+.langs button[aria-pressed=true]{background:#e0f2fe;color:#0369a1}
+.card{position:relative}
+.icon{font-size:44px;line-height:1;margin-bottom:12px}
+label{display:block;text-align:left;font-size:13px;font-weight:600;color:#475569;margin:0 0 14px}
+[hidden]{display:none!important}
+input{display:block;width:100%;margin-top:5px;padding:11px 12px;border:1px solid #cbd5e1;border-radius:9px;font-size:15px;font-family:inherit}
+.show{display:flex;align-items:center;gap:7px;font-weight:400;cursor:pointer}
+.show input{display:inline;width:auto;margin:0}
+</style>
+</head><body>
+<div class="card">
+  <div class="langs" role="group" aria-label="Language">
+    <button type="button" data-lang="en" lang="en">EN</button>
+    <button type="button" data-lang="uk" lang="uk">УКР</button>
+  </div>
+  <div id="view" aria-live="polite"></div>
+  <noscript><p class="muted">This page needs JavaScript. Please enable it and reload.</p></noscript>
+</div>
+<script>
+(function () {
+  const MODE = '{MODE}';            // reset | email
+  // The token is in the #fragment so it never reaches a server log; take it
+  // out of the address bar too.
+  const TOKEN = location.hash.slice(1);
+  history.replaceState(null, '', location.pathname);
+  const APP_HOME = /(^|\.)fluxdrop\.me$/.test(location.hostname) ? '/' : '/fluxdrop_pp/';
+  const T = {
+    en: {
+      loading: 'Checking the link…',
+      reset_title: 'Choose a new password', reset_lead: 'For the account {who}',
+      new_pw: 'New password (at least 8 characters)', repeat_pw: 'Repeat the password', show: 'Show password',
+      reset_btn: 'Save new password', reset_note: 'This signs you out on all devices.',
+      reset_ok: 'Password changed', reset_ok_body: 'Sign in with your new password.',
+      email_title: 'Confirm your new email', email_lead: 'Your account will use {who}',
+      email_btn: 'Confirm this address',
+      email_ok: 'Email changed', email_ok_body: 'Your account now uses the new address.',
+      open_app: 'Open FluxDrop', ask_again: 'Request a new link',
+      invalid_title: 'This link is invalid or has expired',
+      invalid_reset: 'Links work for 1 hour and only once. You can request a new one.',
+      invalid_email: 'Links work for 1 hour and only once. Change the email in your profile again to get a new one.',
+      mismatch: 'The passwords do not match.', bad_password: 'The password must be at least 8 characters.',
+      taken_email: 'Another account uses this address now.',
+      rate: 'Too many attempts. Please wait a minute and try again.',
+      failed: 'Something went wrong. Please try again in a moment.',
+    },
+    uk: {
+      loading: 'Перевіряємо посилання…',
+      reset_title: 'Виберіть новий пароль', reset_lead: 'Для акаунта {who}',
+      new_pw: 'Новий пароль (щонайменше 8 символів)', repeat_pw: 'Повторіть пароль', show: 'Показати пароль',
+      reset_btn: 'Зберегти новий пароль', reset_note: 'Ви вийдете з акаунта на всіх пристроях.',
+      reset_ok: 'Пароль змінено', reset_ok_body: 'Увійдіть з новим паролем.',
+      email_title: 'Підтвердьте нову пошту', email_lead: 'Ваш акаунт використовуватиме {who}',
+      email_btn: 'Підтвердити адресу',
+      email_ok: 'Пошту змінено', email_ok_body: 'Ваш акаунт тепер використовує нову адресу.',
+      open_app: 'Відкрити FluxDrop', ask_again: 'Отримати нове посилання',
+      invalid_title: 'Посилання недійсне або прострочене',
+      invalid_reset: 'Посилання діє 1 годину й лише один раз. Ви можете отримати нове.',
+      invalid_email: 'Посилання діє 1 годину й лише один раз. Щоб отримати нове, змініть пошту в профілі ще раз.',
+      mismatch: 'Паролі не збігаються.', bad_password: 'Пароль має містити щонайменше 8 символів.',
+      taken_email: 'Цю адресу вже використовує інший акаунт.',
+      rate: 'Забагато спроб. Зачекайте хвилину й спробуйте знову.',
+      failed: 'Щось пішло не так. Спробуйте ще раз за мить.',
+    },
+  };
+  let lang = '';
+  try { lang = localStorage.getItem('fluxdrop_lang') || ''; } catch (e) {}
+  if (!lang) lang = (navigator.language || '').toLowerCase().startsWith('uk') ? 'uk' : 'en';
+  if (!T[lang]) lang = 'en';
+  const tr = k => T[lang][k] || k;
+  const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  let state = 'loading', who = '', errKey = '', busy = false;
+  let pw = '', pw2 = '';                    // kept across a language switch
+
+  function render() {
+    document.documentElement.lang = lang;
+    document.querySelectorAll('.langs button').forEach(b =>
+      b.setAttribute('aria-pressed', String(b.dataset.lang === lang)));
+    const v = document.getElementById('view');
+    const err = `<div class="err" role="alert" style="${errKey ? 'display:block' : ''}">${errKey ? esc(tr(errKey)) : ''}</div>`;
+    const lead = () => esc(tr(MODE + '_lead')).replace('{who}', () => '<strong>' + esc(who) + '</strong>');
+    let title = '';
+    if (state === 'loading') {
+      v.innerHTML = `<p class="lead">${esc(tr('loading'))}</p>${err}`;
+    } else if (state === 'ready') {
+      title = tr(MODE + '_title');
+      v.innerHTML = `<div class="icon">${MODE === 'reset' ? '🔑' : '✉️'}</div>
+        <h1>${esc(title)}</h1><p class="lead">${lead()}</p>
+        <form id="f">${MODE === 'reset' ? `
+          <input type="text" autocomplete="username" value="${esc(who)}" hidden>
+          <label>${esc(tr('new_pw'))}<input id="p1" type="password" autocomplete="new-password" minlength="8" maxlength="1024" required></label>
+          <label>${esc(tr('repeat_pw'))}<input id="p2" type="password" autocomplete="new-password" required></label>
+          <label class="show"><input id="show" type="checkbox">${esc(tr('show'))}</label>` : ''}
+          <button class="btn btn-main" id="go"${busy ? ' disabled' : ''}>${busy ? '<span class="spin"></span>' : ''}${esc(tr(MODE + '_btn'))}</button>
+        </form>${err}
+        ${MODE === 'reset' ? `<p class="muted" style="margin-top:16px">${esc(tr('reset_note'))}</p>` : ''}`;
+      document.getElementById('f').onsubmit = submit;
+      if (MODE === 'reset') {
+        const a = document.getElementById('p1'), b = document.getElementById('p2');
+        a.value = pw; b.value = pw2;
+        a.oninput = () => { pw = a.value; }; b.oninput = () => { pw2 = b.value; };
+        document.getElementById('show').onchange = e => { a.type = b.type = e.target.checked ? 'text' : 'password'; };
+      }
+    } else {
+      const ok = state === 'done';
+      title = tr(ok ? MODE + '_ok' : 'invalid_title');
+      const again = !ok && MODE === 'reset';
+      const q = ok && MODE === 'reset' ? '?auth=login' : again ? '?auth=forgot' : '';
+      v.innerHTML = `<div class="icon">${ok ? '✅' : '⌛'}</div><h1>${esc(title)}</h1>
+        <p class="lead">${esc(tr(ok ? MODE + '_ok_body' : 'invalid_' + MODE))}</p>${err}
+        <a class="btn btn-main" href="${APP_HOME}${q}">${esc(tr(again ? 'ask_again' : 'open_app'))}</a>`;
+    }
+    document.title = 'FluxDrop' + (title ? ' — ' + title : '');
+  }
+
+  async function post(path, body) {
+    const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify(body) });
+    const d = await r.json().catch(() => ({}));
+    return { ok: r.ok, code: d.code, data: d };
+  }
+  function fail(res) {
+    if (res.code === 'invalid' || res.code === 'taken_email') state = 'invalid';
+    errKey = res.code === 'invalid' ? '' : (T.en[res.code] ? res.code : 'failed');
+  }
+  async function submit(e) {
+    e.preventDefault();
+    if (busy) return;
+    if (MODE === 'reset' && pw !== pw2) { errKey = 'mismatch'; return render(); }
+    busy = true; errKey = ''; render();
+    try {
+      const res = await post('/auth/' + MODE, MODE === 'reset' ? { token: TOKEN, password: pw } : { token: TOKEN });
+      if (res.ok) {
+        state = 'done'; pw = pw2 = '';
+        if (MODE === 'reset') try {
+          // Every session just ended; drop this browser's so the app asks to sign in
+          localStorage.removeItem('fluxdrop_token');
+          sessionStorage.setItem('fd_login_hint', who);
+        } catch (e) {}
+      } else fail(res);
+    } catch (e) { errKey = 'failed'; }
+    busy = false; render();
+  }
+
+  document.querySelectorAll('.langs button').forEach(b => b.addEventListener('click', () => {
+    lang = b.dataset.lang;
+    try { localStorage.setItem('fluxdrop_lang', lang); } catch (e) {}
+    render();
+  }));
+  render();
+  (async () => {
+    try {
+      const res = TOKEN ? await post('/auth/' + MODE + '_check', { token: TOKEN }) : { code: 'invalid' };
+      if (res.ok) { state = 'ready'; who = res.data.username || res.data.email; }
+      else fail(res);
+    } catch (e) { errKey = 'failed'; }
+    render();
+  })();
+})();
+</script>
+</body></html>

@@ -1440,118 +1440,295 @@ function renderRegisterView() {
     _showAuthModal('register');
 }
 
-// ── Auth modal: Login / Register overlay on landing page ─────────────────────
-// Keeps the landing page visible in the background.
-// Includes a visual-only Google OAuth button (backend not yet implemented).
-function _showAuthModal(initialMode) {
+// ── Auth modal: sign in / sign up / forgot password, over the landing page ───
+// Views: login, register, forgot, check (sign-up email sent), and after a
+// Google login: glink (connect an existing account), gsignup (pick names).
+let _authConfig = null;
+async function _getAuthConfig() {
+    if (!_authConfig) {
+        try { _authConfig = await apiCall('/auth/config', 'GET', null, false); }
+        catch { return {}; }           // not cached: asked again next time
+    }
+    return _authConfig;
+}
+
+// Server error → text in the app's language (codes: _AUTH_ERRORS in server_cdn.py)
+function _authErrorText(err) {
+    const key = 'auth_err_' + err.code;
+    if (err.code && t(key) !== key) return t(key);
+    return err instanceof TypeError ? t('auth_err_network') : err.message;
+}
+
+function _authField(id, label, type, autocomplete, hint = '', attrs = '') {
+    const pw = type === 'password';
+    return `<label style="display:block;font-size:.83rem;font-weight:600;color:var(--fd-text,#374151)">
+        ${escapeHtml(label)}
+        <span style="display:block;position:relative;margin-top:.25rem">
+            <input type="${type}" id="${id}" class="w-full p-3 border rounded-lg" autocomplete="${autocomplete}"
+                   required ${attrs} ${hint ? `aria-describedby="${id}-hint"` : ''}
+                   style="font-weight:400;font-size:1rem${pw ? ';padding-right:5.5rem' : ''}">
+            ${pw ? `<button type="button" data-show-pw="${id}" style="position:absolute;right:.6rem;top:50%;
+                transform:translateY(-50%);background:none;border:none;color:#3b82f6;font-size:.8rem;
+                font-weight:600;cursor:pointer;font-family:inherit;padding:.3rem">${t('auth_show_pw')}</button>` : ''}
+        </span>
+        ${hint ? `<span id="${id}-hint" style="display:block;font-weight:400;font-size:.76rem;color:#64748b;
+            margin-top:.2rem">${escapeHtml(hint)}</span>` : ''}
+    </label>`;
+}
+
+function _showAuthModal(initialView, ctx = {}) {
     document.getElementById('fd-auth-modal')?.remove();
 
     const overlay = document.createElement('div');
     overlay.id = 'fd-auth-modal';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
     overlay.style.cssText =
         'position:fixed;inset:0;background:rgba(15,23,42,.48);display:flex;' +
         'align-items:center;justify-content:center;z-index:9500;padding:1rem;' +
         'backdrop-filter:blur(4px);animation:fd-fade-in .18s ease';
-
     overlay.innerHTML = `
         <div id="fd-auth-card"
              style="background:var(--fd-surface,#fff);border-radius:1.25rem;width:100%;
-                    max-width:400px;box-shadow:0 24px 64px rgba(0,0,0,.3);overflow:hidden;
-                    animation:fd-modal-in .22s cubic-bezier(.22,1,.36,1)">
+                    max-width:420px;max-height:94vh;overflow-y:auto;box-shadow:0 24px 64px rgba(0,0,0,.3);
+                    animation:fd-modal-in .22s cubic-bezier(.22,1,.36,1)"></div>`;
+    document.body.appendChild(overlay);
+    const card = overlay.querySelector('#fd-auth-card');
+    const $ = id => card.querySelector('#' + id);
+    const kept = { ...(ctx.values || {}) };      // typed values survive switching views
+    let view = initialView;
 
-            <!-- Tabs -->
-            <div style="display:flex;border-bottom:2px solid var(--fd-border,#e2e8f0)">
-                <button id="fd-tab-login" data-tab="login"
-                    style="flex:1;padding:.85rem 1rem;background:none;border:none;
-                           font-weight:700;font-size:.93rem;cursor:pointer;font-family:inherit;
-                           color:#3b82f6;border-bottom:2px solid #3b82f6;margin-bottom:-2px;
-                           transition:color .15s,border-color .15s">
-                    ${t('login')}
-                </button>
-                <button id="fd-tab-register" data-tab="register"
-                    style="flex:1;padding:.85rem 1rem;background:none;border:none;
-                           font-weight:600;font-size:.93rem;cursor:pointer;font-family:inherit;
-                           color:#94a3b8;border-bottom:2px solid transparent;margin-bottom:-2px;
-                           transition:color .15s,border-color .15s">
-                    ${t('register')}
-                </button>
-            </div>
+    const close = () => { document.removeEventListener('keydown', onKey); window.fdCloseOverlay(overlay); };
+    function onKey(e) {
+        if (!overlay.isConnected) { document.removeEventListener('keydown', onKey); return; }
+        // A policy or message dialog may be open on top; Escape is theirs then
+        if (e.key === 'Escape' && !e.defaultPrevented && overlay.contains(document.activeElement)) close();
+    }
+    document.addEventListener('keydown', onKey);
+    // A click outside closes only while nothing has been typed: losing a
+    // half-filled form to a stray click is worse than one more click on ✕
+    overlay.addEventListener('mousedown', e => {
+        if (e.target !== overlay) return;
+        if (![...card.querySelectorAll('input')].some(i => i.value)) close();
+    });
 
-            <div style="padding:1.5rem">
-                <!-- Google OAuth (visual-only placeholder) -->
-                <button id="fd-google-btn" disabled title="${t('google_coming_soon')}"
-                    style="width:100%;display:flex;align-items:center;justify-content:center;
-                           gap:.65rem;padding:.72rem 1rem;border:1.5px solid var(--fd-border,#e2e8f0);
-                           border-radius:.75rem;background:var(--fd-surface,#fff);font-size:.9rem;
-                           font-weight:600;color:var(--fd-text,#374151);cursor:not-allowed;
-                           opacity:.6;margin-bottom:1rem;font-family:inherit">
-                    <svg width="18" height="18" viewBox="0 0 18 18" style="flex-shrink:0" aria-hidden="true">
+    const tabStyle = on => `flex:1;padding:.85rem 1rem;background:none;border:none;font-size:.93rem;
+        cursor:pointer;font-family:inherit;margin-bottom:-2px;font-weight:${on ? 700 : 600};
+        color:${on ? '#3b82f6' : '#64748b'};border-bottom:2px solid ${on ? '#3b82f6' : 'transparent'}`;
+    const head = () => `<div style="display:flex;border-bottom:2px solid var(--fd-border,#e2e8f0)">
+        ${['login', 'register'].map(v => `<button type="button" id="fd-tab-${v}" data-view="${v}"
+            aria-current="${view === v}" style="${tabStyle(view === v)}">${t(v)}</button>`).join('')}
+        <button type="button" id="fd-auth-close" aria-label="${escapeHtmlAttr(t('auth_close'))}"
+            style="padding:0 1rem;background:none;border:none;color:#64748b;font-size:1.05rem;cursor:pointer">✕</button>
+    </div>`;
+    const title = (text, lead) => `<h2 style="font-size:1.15rem;font-weight:700;margin:0 0 .4rem;
+            color:var(--fd-text,#1e293b)">${escapeHtml(text)}</h2>
+        <p style="font-size:.88rem;line-height:1.55;color:#64748b;margin:0 0 1rem;overflow-wrap:anywhere">${escapeHtml(lead)}</p>`;
+    const msg = '<div id="fd-auth-msg" role="alert" style="display:none;font-size:.85rem;line-height:1.45;padding:.6rem .75rem;border-radius:.6rem"></div>';
+    const link = (id, text) => `<button type="button" id="${id}" style="background:none;border:none;color:#3b82f6;
+        font-size:.85rem;cursor:pointer;font-family:inherit;padding:.2rem;text-align:center">${escapeHtml(text)}</button>`;
+    const form = (id, inner, btn) => `<form id="${id}" novalidate style="display:flex;flex-direction:column;gap:.8rem">
+        ${inner}${msg}<button type="submit" class="btn w-full">${escapeHtml(btn)}</button></form>`;
+    const google = () => `<div id="fd-google" style="display:none">
+        <button type="button" id="fd-google-btn"
+            style="width:100%;display:flex;align-items:center;justify-content:center;gap:.65rem;
+                   padding:.72rem 1rem;border:1.5px solid var(--fd-border,#e2e8f0);border-radius:.75rem;
+                   background:var(--fd-surface,#fff);font-size:.9rem;font-weight:600;
+                   color:var(--fd-text,#374151);cursor:pointer;font-family:inherit">
+            <svg width="18" height="18" viewBox="0 0 18 18" style="flex-shrink:0" aria-hidden="true">
                         <path fill="#4285F4" d="M17.64 9.2c0-.637-.057-1.251-.164-1.84H9v3.481h4.844c-.209 1.125-.843 2.078-1.796 2.716v2.259h2.908C16.658 14.016 17.64 11.707 17.64 9.2z"/>
                         <path fill="#34A853" d="M9 18c2.43 0 4.467-.806 5.956-2.184l-2.908-2.259c-.806.54-1.837.86-3.048.86-2.344 0-4.328-1.584-5.036-3.711H.957v2.332A8.997 8.997 0 0 0 9 18z"/>
                         <path fill="#FBBC05" d="M3.964 10.706A5.41 5.41 0 0 1 3.682 9c0-.593.102-1.17.282-1.706V4.962H.957A8.996 8.996 0 0 0 0 9c0 1.452.348 2.827.957 4.038l3.007-2.332z"/>
                         <path fill="#EA4335" d="M9 3.58c1.321 0 2.508.454 3.44 1.345l2.582-2.58C13.463.891 11.426 0 9 0A8.997 8.997 0 0 0 .957 4.962L3.964 6.294C4.672 4.167 6.656 3.58 9 3.58z"/>
                     </svg>
-                    ${t('continue_with_google')}
-                    <span style="font-size:.75rem;color:#94a3b8;font-weight:400">(${t('google_coming_soon')})</span>
-                </button>
+            ${t('continue_with_google')}
+        </button>
+        <div style="display:flex;align-items:center;gap:.6rem;margin:1rem 0">
+            <div style="flex:1;height:1px;background:var(--fd-border,#e2e8f0)"></div>
+            <span style="font-size:.8rem;color:#64748b">${t('auth_or')}</span>
+            <div style="flex:1;height:1px;background:var(--fd-border,#e2e8f0)"></div>
+        </div></div>`;
+    const names = () =>
+        _authField('reg-username', t('username'), 'text', 'username', t('auth_username_hint'),
+                   'maxlength="64" autocapitalize="none" spellcheck="false"') +
+        _authField('reg-nickname', t('nickname'), 'text', 'nickname', t('auth_nickname_hint'), 'maxlength="64"');
 
-                <!-- Divider -->
-                <div style="display:flex;align-items:center;gap:.6rem;margin-bottom:1rem">
-                    <div style="flex:1;height:1px;background:var(--fd-border,#e2e8f0)"></div>
-                    <span style="font-size:.8rem;color:#94a3b8">${t('auth_or')}</span>
-                    <div style="flex:1;height:1px;background:var(--fd-border,#e2e8f0)"></div>
-                </div>
+    const VIEWS = {
+        login: () => google() + form('fd-login-form',
+            _authField('username', t('auth_login_label'), 'text', 'username', '', 'autocapitalize="none" spellcheck="false"') +
+            _authField('password', t('password'), 'password', 'current-password'), t('login')) +
+            `<div style="text-align:center;margin-top:.7rem">${link('fd-auth-forgot', t('auth_forgot'))}</div>`,
+        register: () => google() + form('fd-register-form',
+            names() +
+            _authField('reg-email', t('email'), 'email', 'email', t('auth_email_hint'), 'maxlength="254"') +
+            _authField('reg-password', t('password'), 'password', 'new-password', t('auth_password_hint'), 'maxlength="1024"') +
+            `<p style="font-size:.78rem;line-height:1.5;color:#64748b;margin:0">${t('auth_policies_note')}</p>`,
+            t('home_create_account')),
+        forgot: () => title(t('auth_forgot_title'), t('auth_forgot_lead')) +
+            form('fd-forgot-form', _authField('forgot-email', t('email'), 'email', 'email'), t('auth_forgot_btn')) +
+            `<div style="text-align:center;margin-top:.7rem">${link('fd-auth-back', t('auth_back_login'))}</div>`,
+        check: () => `<div style="text-align:center"><div style="font-size:2.4rem" aria-hidden="true">✉️</div>
+            ${title(t('auth_check_title'), t('auth_check_body', { email: kept['reg-email'] }))}${msg}
+            <div style="display:flex;flex-direction:column;gap:.5rem;margin-top:.8rem">
+                <button type="button" id="fd-auth-resend" class="btn w-full">${t('auth_resend')}</button>
+                ${link('fd-auth-fix', t('auth_fix_email'))}${link('fd-auth-back', t('auth_back_login'))}
+            </div></div>`,
+        glink: () => title(t('auth_google_link_title'), t('auth_google_link_lead', { email: ctx.email })) +
+            form('fd-glink-form', _authField('glink-password', t('password'), 'password', 'current-password'), t('auth_google_link_btn')) +
+            `<div style="text-align:center;margin-top:.7rem">${link('fd-auth-forgot', t('auth_forgot'))}</div>`,
+        gsignup: () => title(t('auth_google_new_title'), t('auth_google_new_lead', { email: ctx.email })) +
+            form('fd-gsignup-form', names() +
+                `<p style="font-size:.78rem;line-height:1.5;color:#64748b;margin:0">${t('auth_policies_note')}</p>`,
+                t('home_create_account')),
+    };
 
-                <!-- Login form -->
-                <form id="fd-login-form"
-                      style="display:${initialMode==='login'?'flex':'none'};flex-direction:column;gap:.75rem">
-                    <input type="text" id="username" class="w-full p-3 border rounded-lg"
-                           placeholder="${t('username')}" required autocomplete="username">
-                    <input type="password" id="password" class="w-full p-3 border rounded-lg"
-                           placeholder="${t('password')}" required autocomplete="current-password">
-                    <button type="submit" class="btn w-full">${t('login')}</button>
-                </form>
+    function say(text, ok = false) {
+        const el = $('fd-auth-msg');
+        if (!el) return;
+        el.textContent = text;
+        el.style.display = text ? 'block' : 'none';
+        el.style.background = ok ? '#f0fdf4' : '#fef2f2';
+        el.style.color = ok ? '#15803d' : '#b91c1c';
+    }
+    const val = id => (kept[id] || '').trim();
 
-                <!-- Register form -->
-                <form id="fd-register-form"
-                      style="display:${initialMode==='register'?'flex':'none'};flex-direction:column;gap:.75rem">
-                    <input type="text" id="reg-username" class="w-full p-3 border rounded-lg"
-                           placeholder="${t('placeholder_username')}" required autocomplete="username">
-                    <input type="text" id="reg-nickname" class="w-full p-3 border rounded-lg"
-                           placeholder="${t('placeholder_nickname')}" required autocomplete="nickname">
-                    <input type="email" id="reg-email" class="w-full p-3 border rounded-lg"
-                           placeholder="${t('placeholder_email')}" required autocomplete="email">
-                    <input type="password" id="reg-password" class="w-full p-3 border rounded-lg"
-                           placeholder="${t('password')}" required autocomplete="new-password">
-                    <button type="submit" class="btn w-full">${t('register')}</button>
-                </form>
-            </div>
-        </div>`;
+    // Which field an error belongs to: it gets the focus and a red border
+    const FIELD = { username: 'reg-username', nickname: 'reg-nickname', email: 'reg-email', password: 'reg-password' };
+    function fail(err) {
+        say(_authErrorText(err));
+        const m = /^(?:bad|taken)_(\w+)$/.exec(err.code || '');
+        const input = (m && $(FIELD[m[1]])) || (err.code === 'bad_email' && $('forgot-email'));
+        if (input) { input.setAttribute('aria-invalid', 'true'); input.style.borderColor = '#ef4444'; input.focus(); }
+    }
 
-    document.body.appendChild(overlay);
+    // Same rules as the server, checked before sending
+    function checkSignup(withPassword) {
+        const bad = !/^[A-Za-z0-9_.\-]{3,64}$/.test(val('reg-username')) ? 'bad_username'
+            : !/^[^\x00-\x1f<>&"']{1,64}$/.test(val('reg-nickname')) ? 'bad_nickname'
+            : !withPassword ? ''
+            : !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(val('reg-email')) ? 'bad_email'
+            : (kept['reg-password'] || '').length < 8 ? 'bad_password' : '';
+        if (bad) throw Object.assign(new Error(bad), { code: bad });
+    }
+    const register = () => apiCall('/auth/register', 'POST', {
+        username: val('reg-username'), nickname: val('reg-nickname'),
+        email: val('reg-email'), password: kept['reg-password'],
+    }, false);
 
-    // Tab switching
-    overlay.querySelectorAll('#fd-tab-login, #fd-tab-register').forEach(tab => {
-        tab.addEventListener('click', () => {
-            const mode = tab.id === 'fd-tab-login' ? 'login' : 'register';
-            ['login','register'].forEach(m => {
-                const btn  = overlay.querySelector('#fd-tab-' + m);
-                const form = overlay.querySelector('#fd-' + m + '-form');
-                const active = m === mode;
-                btn.style.color           = active ? '#3b82f6' : '#94a3b8';
-                btn.style.fontWeight      = active ? '700' : '600';
-                btn.style.borderBottomColor = active ? '#3b82f6' : 'transparent';
-                form.style.display        = active ? 'flex' : 'none';
-            });
+    // Runs fn with the button showing a spinner; errors go to the message line
+    async function busy(btn, fn) {
+        if (btn.disabled) return;
+        const label = btn.textContent;
+        card.querySelectorAll('input').forEach(i => { i.removeAttribute('aria-invalid'); i.style.borderColor = ''; });
+        say('');
+        btn.disabled = true;
+        btn.innerHTML = `<span class="fd-btn-spin" aria-hidden="true"></span>${escapeHtml(label)}`;
+        try { await fn(); } catch (err) { fail(err); }
+        btn.disabled = false;
+        btn.textContent = label;
+    }
+
+    const SUBMIT = {
+        'fd-login-form': async () => {
+            if (!val('username') || !kept.password) throw Object.assign(new Error(), { code: 'missing' });
+            _applyLogin(await apiCall('/auth/login', 'POST', { username: val('username'), password: kept.password }, false));
+        },
+        'fd-register-form': async () => { checkSignup(true); await register(); show('check'); },
+        'fd-forgot-form': async () => {
+            await apiCall('/auth/forgot', 'POST', { email: val('forgot-email') }, false);
+            say(t('auth_forgot_sent', { email: val('forgot-email') }), true);
+        },
+        'fd-glink-form': async () => {
+            if (!kept['glink-password']) throw Object.assign(new Error(), { code: 'missing' });
+            _applyLogin(await apiCall('/auth/google/link', 'POST', { ticket: ctx.ticket, password: kept['glink-password'] }, false));
+        },
+        'fd-gsignup-form': async () => {
+            checkSignup(false);
+            _applyLogin(await apiCall('/auth/google/signup', 'POST', {
+                ticket: ctx.ticket, username: val('reg-username'), nickname: val('reg-nickname') }, false));
+        },
+    };
+
+    function show(next) {
+        view = next;
+        card.innerHTML = head() + `<div style="padding:1.4rem 1.5rem 1.5rem">${VIEWS[view]()}</div>`;
+        card.querySelectorAll('input').forEach(i => {
+            i.value = kept[i.id] || '';
+            i.addEventListener('input', () => { kept[i.id] = i.value; });
         });
-    });
+        card.querySelectorAll('[data-show-pw]').forEach(b => b.addEventListener('click', () => {
+            const i = $(b.dataset.showPw), hidden = i.type === 'password';
+            i.type = hidden ? 'text' : 'password';
+            b.textContent = t(hidden ? 'auth_hide_pw' : 'auth_show_pw');
+        }));
+        card.querySelectorAll('[data-view]').forEach(b => b.addEventListener('click', () => show(b.dataset.view)));
+        card.querySelectorAll('a[data-policy]').forEach(a => {
+            a.style.cssText = 'color:#3b82f6;text-decoration:underline';
+            a.addEventListener('click', e => { e.preventDefault(); showPolicyModal(a.dataset.policy); });
+        });
+        $('fd-auth-close').addEventListener('click', close);
+        $('fd-auth-back')?.addEventListener('click', () => {
+            if (view === 'check') { kept.username = val('reg-username'); kept.password = kept['reg-password']; }
+            show('login');
+        });
+        $('fd-auth-fix')?.addEventListener('click', () => { show('register'); $('reg-email').focus(); });
+        $('fd-auth-forgot')?.addEventListener('click', () => {
+            const email = ctx.email || val('username');
+            if (email.includes('@')) kept['forgot-email'] = email;
+            show('forgot');
+        });
+        // The server replaces a pending sign-up when the same password is sent again
+        $('fd-auth-resend')?.addEventListener('click', e => busy(e.currentTarget, async () => {
+            await register(); say(t('auth_resent'), true);
+        }));
+        const f = card.querySelector('form');
+        f?.addEventListener('submit', e => {
+            e.preventDefault();
+            // Password managers may fill a field without an input event
+            f.querySelectorAll('input').forEach(i => { kept[i.id] = i.value; });
+            busy(f.querySelector('button[type="submit"]'), SUBMIT[f.id]);
+        });
+        const gbtn = $('fd-google-btn');
+        if (gbtn) {
+            gbtn.addEventListener('click', () => busy($('fd-google-btn'), _startGoogleLogin));
+            _getAuthConfig().then(c => { if (c.google && $('fd-google')) $('fd-google').style.display = ''; });
+        }
+        [...card.querySelectorAll('form input')].find(i => !i.value)?.focus();
+    }
+    show(view);
+    if (ctx.error) say(_authErrorText({ code: ctx.error }));
+    else if (ctx.notice) say(ctx.notice, true);
+}
 
-    // Close on backdrop click
-    overlay.addEventListener('click', e => { if (e.target === overlay) window.fdCloseOverlay(overlay); });
+async function _startGoogleLogin() {
+    const { url, state } = await apiCall('/auth/google/start', 'POST', { start: 1 }, false);
+    sessionStorage.setItem('fd_google_state', state);
+    location.href = url;
+}
 
-    // Form submissions
-    overlay.querySelector('#fd-login-form').addEventListener('submit', handleLogin);
-    overlay.querySelector('#fd-register-form').addEventListener('submit', handleRegister);
+// Back from Google: /#google=1&state=…&code=… (or error=…). Returns true when
+// the page load was one.
+function _handleGoogleReturn() {
+    const p = new URLSearchParams(location.hash.slice(1));
+    if (p.get('google') !== '1') return false;
+    history.replaceState(history.state, '', location.pathname + location.search);
+    let expected = null;
+    try { expected = sessionStorage.getItem('fd_google_state'); sessionStorage.removeItem('fd_google_state'); } catch {}
+    const open = (view, ctx) => { renderAuthControls(); renderLandingView(); _showAuthModal(view, ctx); };
+    if (p.get('error') === 'access_denied') { open('login'); return true; }      // pressed Cancel
+    // A state this tab didn't ask for = someone else's login link
+    if (!expected || p.get('state') !== expected || !p.get('code')) {
+        open('login', { error: 'google_failed' });
+        return true;
+    }
+    const done = showSpinnerOverlay(t('continue_with_google') + '…', { minMs: 0 });
+    apiCall('/auth/google/finish', 'POST', { code: p.get('code'), state: expected }, false).then(d => {
+        if (d.token) _applyLogin(d);
+        else if (d.next === 'link') open('glink', { ticket: d.ticket, email: d.email });
+        else open('gsignup', { ticket: d.ticket, email: d.email,
+                               values: { 'reg-username': d.username, 'reg-nickname': d.nickname } });
+    }).catch(err => open('login', { error: err.code || 'google_failed' })).finally(done);
+    return true;
 }
 
 function renderFileBrowserView() {
@@ -7153,83 +7330,32 @@ function uploadFormData(endpoint, formData) {
         // ======================================================================
         // --- EVENT HANDLERS & LOGIC ---
         // ======================================================================
-async function handleRegister(e) {
-    e.preventDefault();
-    const username = document.getElementById('reg-username').value;
-    const nickname = document.getElementById('reg-nickname').value;
-    const email = document.getElementById('reg-email').value;
-    const password = document.getElementById('reg-password').value;
-
-    const submitBtn = e.target.querySelector('button[type="submit"]');
-    const _origLabel = submitBtn ? submitBtn.textContent : '';
-    if (submitBtn) {
-        submitBtn.disabled = true;
-        submitBtn.innerHTML = `<span class="fd-btn-spin" aria-hidden="true"></span>${t('registering')}`;
-    }
-
-    // Registering hashes the password and sends the verification email before
-    // answering, which can take a few seconds — show a clear full-screen
-    // spinner, not just the small one inside the button.
-    const _regDismiss = showSpinnerOverlay(t('registering'), { minMs: 600 });
-    try {
-        await apiCall('/auth/register', 'POST', { username, nickname, email, password }, false);
-        _regDismiss();
-        showMessage(t('register_success_title'), t('register_success_body'));
-        // Switch to the login tab in the existing modal (or open fresh login)
-        const _existingModal = document.getElementById('fd-auth-modal');
-        if (_existingModal) {
-            _existingModal.querySelector('#fd-tab-login')?.click();
-        } else {
-            renderApp('login');
-        }
-    } catch (error) {
-        _regDismiss();
-        showMessage(t('register_failed_title'), error.message);
-    } finally {
-        if (submitBtn) {
-            submitBtn.disabled = false;
-            submitBtn.textContent = _origLabel;
-        }
-    }
-}
-
-async function handleLogin(e) {
-    e.preventDefault();
-    const username = document.getElementById('username').value;
-    const password = document.getElementById('password').value;
-
-    try {
-        const data = await apiCall('/auth/login', 'POST', { username, password }, false);
-        authToken = data.token;
-        currentUsername = data.username;
-        // A folder from the previous account's session (the URL survives a
-        // session expiry) would be "not found" / admin-only for this one
-        if (localStorage.getItem('fluxdrop_last_user') !== data.username) _resetBrowsePath();
-        localStorage.setItem('fluxdrop_last_user', data.username);
-        isAdmin = !!data.is_admin;
-        _canPublish = null;
-        localStorage.removeItem('fluxdrop_lang_synced');   // new account: send it again
-        { const cb = document.getElementById('btn-browse-cdn'); if (cb) cb.style.display = isAdmin ? '' : 'none'; }
-        localStorage.setItem('fluxdrop_token', authToken);
-        localStorage.setItem('fluxdrop_is_admin', data.is_admin ? '1' : '0');
-        localStorage.setItem('fluxdrop_username', currentUsername);
-        _syncLangToServer();
-        if (data.id) localStorage.setItem('fluxdrop_user_id', String(data.id));
-        else localStorage.removeItem('fluxdrop_user_id');  // renderApp backfills it from /api/v1/me
-        const _authModal = document.getElementById('fd-auth-modal');
-        if (_authModal) window.fdCloseOverlay(_authModal);
-        delete appRoot.dataset.fdLanding;
-        const _welcomeKey = `fluxdrop_welcomed_${currentUsername}`;
-        if (!localStorage.getItem(_welcomeKey)) {
-            localStorage.setItem(_welcomeKey, '1');
-            renderApp();          // renders file browser (policy check may show first)
-            _showWelcomeScreen(); // overlays welcome on top after a tick
-        } else {
-            renderApp();
-        }
-    } catch (error) {
-        showMessage(t('login_failed'), error.message);
-    }
+// Take over a session the server just issued (password or Google login)
+function _applyLogin(data) {
+    authToken = data.token;
+    currentUsername = data.username;
+    // A folder from the previous account's session (the URL survives a
+    // session expiry) would be "not found" / admin-only for this one
+    if (localStorage.getItem('fluxdrop_last_user') !== data.username) _resetBrowsePath();
+    localStorage.setItem('fluxdrop_last_user', data.username);
+    isAdmin = !!data.is_admin;
+    _canPublish = null;
+    localStorage.removeItem('fluxdrop_lang_synced');   // new account: send it again
+    { const cb = document.getElementById('btn-browse-cdn'); if (cb) cb.style.display = isAdmin ? '' : 'none'; }
+    localStorage.setItem('fluxdrop_token', authToken);
+    localStorage.setItem('fluxdrop_is_admin', data.is_admin ? '1' : '0');
+    localStorage.setItem('fluxdrop_username', currentUsername);
+    _syncLangToServer();
+    if (data.id) localStorage.setItem('fluxdrop_user_id', String(data.id));
+    else localStorage.removeItem('fluxdrop_user_id');  // renderApp backfills it from /api/v1/me
+    const _authModal = document.getElementById('fd-auth-modal');
+    if (_authModal) window.fdCloseOverlay(_authModal);
+    delete appRoot.dataset.fdLanding;
+    const _welcomeKey = `fluxdrop_welcomed_${currentUsername}`;
+    const firstTime = !localStorage.getItem(_welcomeKey);
+    if (firstTime) localStorage.setItem(_welcomeKey, '1');
+    renderApp();                            // file browser (policy check may show first)
+    if (firstTime) _showWelcomeScreen();    // overlays welcome on top after a tick
 }
 
 
@@ -7755,6 +7881,12 @@ async function openProfilePanel() {
                                        border:1px solid #e2e8f0;border-radius:8px;font-size:14px;
                                        box-sizing:border-box;font-family:Inter,sans-serif">
                         </label>
+                        <label id="pp-email-pw-row" style="display:none;font-size:13px;font-weight:600;color:#374151">${t('pp_email_pw')}
+                            <input id="pp-email-pw" type="password" autocomplete="current-password"
+                                style="display:block;width:100%;margin-top:4px;padding:7px 10px;
+                                       border:1px solid #e2e8f0;border-radius:8px;font-size:14px;
+                                       box-sizing:border-box;font-family:Inter,sans-serif">
+                        </label>
                         <div id="pp-profile-msg" style="display:none;font-size:13px;border-radius:6px;padding:6px 10px"></div>
                         <button id="pp-save-profile" class="btn" style="justify-self:end;padding:.5rem 1.25rem">${t('save_changes')}</button>
                     </div>
@@ -7880,7 +8012,14 @@ async function openProfilePanel() {
 
         // Fill in editable fields
         overlay.querySelector('#pp-nickname').value = me.nickname || '';
-        overlay.querySelector('#pp-email').value    = me.email    || '';
+        const emailEl = overlay.querySelector('#pp-email');
+        emailEl.value = me.email || '';
+        // The email can reset the password, so changing it asks for the current one
+        emailEl.addEventListener('input', () => {
+            overlay.querySelector('#pp-email-pw-row').style.display =
+                emailEl.value.trim() !== me.email ? 'block' : 'none';
+        });
+        if (me.has_password === false) ppMsg('pp-pw-msg', t('pp_no_password'), false);
 
         // Cache user_id (needed by header avatar URL)
         if (me.id) localStorage.setItem('fluxdrop_user_id', String(me.id));
@@ -7906,11 +8045,13 @@ async function openProfilePanel() {
         ppMsg('pp-profile-msg', '', false);
         btn.disabled = true; btn.textContent = t('pp_saving');
         try {
-            await apiCall('/api/v1/me', 'PATCH', { nickname, email });
-            ppMsg('pp-profile-msg', t('pp_saved'), false);
+            const pwEl = overlay.querySelector('#pp-email-pw');
+            const res = await apiCall('/api/v1/me', 'PATCH', { nickname, email, current_password: pwEl.value });
+            pwEl.value = '';
+            ppMsg('pp-profile-msg', res.email_pending ? t('pp_email_pending', { email: res.email_pending }) : t('pp_saved'), false);
         } catch (err) {
             if (!overlay.isConnected) return;
-            ppMsg('pp-profile-msg', err.message, true);
+            ppMsg('pp-profile-msg', _authErrorText(err), true);
         } finally {
             if (overlay.isConnected) { btn.disabled = false; btn.textContent = t('save_changes'); }
         }
@@ -8038,7 +8179,7 @@ async function openProfilePanel() {
             overlay.querySelector('#pp-confirm-pw').value = '';
         } catch (err) {
             if (!overlay.isConnected) return;
-            ppMsg('pp-pw-msg', err.message, true);
+            ppMsg('pp-pw-msg', _authErrorText(err), true);
         } finally {
             if (overlay.isConnected) { btn.disabled = false; btn.textContent = t('change_password'); }
         }
@@ -9699,11 +9840,11 @@ document.addEventListener('DOMContentLoaded', () => {
         _trashSelectedPaths([..._selectedPaths]);
     });
     const urlParams = new URLSearchParams(window.location.search);
-    if (urlParams.has('verified')) {
-        showMessage(t('verify_success_title'), t('verify_success_msg'));
-        // Clean the URL
-        window.history.replaceState({}, document.title, window.location.pathname);
-    }
+    // ?verified=1 (from the sign-up email), ?auth=login|register|forgot (reset
+    // page, share login page): open that form right away
+    const verified = urlParams.has('verified');
+    const authView = verified ? 'login' : urlParams.get('auth');
+    if (verified || authView) window.history.replaceState({}, document.title, window.location.pathname);
 
     // ── App version / stale-cache check ──────────────────────────────────────
     // After the first render we silently probe index.html and script.js with
@@ -9717,7 +9858,17 @@ document.addEventListener('DOMContentLoaded', () => {
     //
     // We wait 2s after DOMContentLoaded so the check doesn't compete with the
     // initial API calls (list, foldersize, policy) for the limited connections.
-    renderApp();
+    if (_handleGoogleReturn()) { /* it renders when Google's answer is checked */ }
+    else if (!authToken && ['login', 'register', 'forgot'].includes(authView)) {
+        let hint = '';
+        try { hint = sessionStorage.getItem('fd_login_hint') || ''; sessionStorage.removeItem('fd_login_hint'); } catch {}
+        renderAuthControls();
+        renderLandingView();
+        _showAuthModal(authView, { values: { username: hint }, notice: verified ? t('verify_success_msg') : '' });
+    } else {
+        renderApp();
+        if (verified) showMessage(t('verify_success_title'), t('verify_success_msg'));
+    }
     setTimeout(async () => {
         // Only bother when a SW is actually controlling this page
         if (!('serviceWorker' in navigator) || !navigator.serviceWorker.controller) return;

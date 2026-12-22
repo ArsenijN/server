@@ -67,6 +67,22 @@ def init_db():
                 expires_at TIMESTAMP NOT NULL
             )
         ''')
+        # Emailed links (core/recovery.py); only the token's SHA-256 is stored
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS password_resets (
+                token_hash TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                expires_at TIMESTAMP NOT NULL
+            )
+        ''')
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS email_changes (
+                token_hash TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                new_email TEXT NOT NULL,
+                expires_at TIMESTAMP NOT NULL
+            )
+        ''')
         # Sessions table for token-based auth
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS sessions (
@@ -460,6 +476,11 @@ def init_db():
         # user picks in the app (PATCH /api/v1/me {lang}).
         _add_column_if_missing('users', 'lang', 'TEXT DEFAULT NULL')
         _add_column_if_missing('pending_verifications', 'lang', 'TEXT DEFAULT NULL')
+        # Google's permanent account id; accounts created with Google have an
+        # empty password_hash until they set a password (never matches a login)
+        _add_column_if_missing('users', 'google_sub', 'TEXT DEFAULT NULL')
+        conn.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub '
+                     'ON users (google_sub) WHERE google_sub IS NOT NULL')
         _add_column_if_missing('beacon_read_tokens', 'last_used', 'REAL DEFAULT NULL')
         _add_column_if_missing('upload_sessions', 'strategy',
                                "TEXT NOT NULL DEFAULT 'buffer'")

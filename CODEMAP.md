@@ -79,7 +79,9 @@ Search for these banners / names:
 |---|---|
 | `db.py` | SQLite connection, schema + migrations (`init_db`), checksums, CatBox owners, integrity issues |
 | `upload.py` | upload sessions: strategies (direct / buffer), chunks, assembly, replace swap, purge |
-| `auth.py` | passwords, sessions, download tokens, verification email |
+| `auth.py` | passwords, sessions, download tokens, emails with a button |
+| `recovery.py` | password reset, email change |
+| `google_login.py` | "Continue with Google" (off until `secrets/google.env` exists) |
 | `shares.py` | share links and their access log |
 | `trash.py` | trash bin |
 | `quota.py` | dynamic quota, server free-space guard |
@@ -94,7 +96,7 @@ Search for these banners / names:
 
 ### Database tables
 
-`users`, `sessions`, `pending_verifications`, `policy_acceptances` ·
+`users`, `sessions`, `pending_verifications`, `password_resets`, `email_changes`, `policy_acceptances` ·
 `upload_sessions` · `shared_links`, `share_access_log` · `trash_items` ·
 `download_tokens`, `protected_files` · `file_checksums`, `checksum_jobs`,
 `file_integrity_issues` · `copy_jobs` · `catbox_uploads`, `cdn_uploads` ·

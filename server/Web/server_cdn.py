@@ -169,12 +169,13 @@ from core.trash import _trash_size_used, _trash_list, _trash_retention_days, _mo
 from core.net_monitor import _get_net_history_by_day, _net_state_lock, _net_monitor_state, _get_net_outages, _net_monitor_worker, _reconcile_open_outages
 from core.status import _build_status_page, _get_status_history, _compute_uptime, _get_recent_incidents, _get_message_board, _record_status_snapshot, _dir_cache_get, _dir_cache_get_ex, _probe_tcp, _probe_tls, _fmt_bytes
 from core.quota import _compute_dynamic_quota, _quota_updater_thread, _check_server_space
-from core.auth import _hash_session_token, _prepare_password, hash_password, send_verification_email, _sha256_hash, _validate_download_token, \
+from core.auth import _hash_session_token, _prepare_password, hash_password, check_password, issue_session, send_verification_email, _validate_download_token, \
     _mint_download_token, _purge_expired_download_tokens, DOWNLOAD_TOKEN_TTL_SECONDS, _update_token_progress
 from core.meta import _SERVER_START_TIME, SERVER_VERSION
 from config import DEBUG_LOGGING
 from core.snippets import _render_snippet, pick_lang, load_locale, tr as _tr
 from core.archive_tree import archive_tree_get, archive_tree_prewarm
+from core import google_login, recovery
 
 # Content-types that benefit from gzip (text-based, not already compressed).
 # Binary / already-compressed types are explicitly excluded so we never waste
@@ -1052,6 +1053,12 @@ def _policy_history() -> dict:
     return out
 
 
+# B17: a nickname is free text (any alphabet, spaces) minus control characters
+# and the ones that are unsafe if a view ever forgets to HTML-escape it.
+_USERNAME_RE = re.compile(r'[A-Za-z0-9_\-.]{3,64}\Z')
+_NICKNAME_RE = re.compile(r'[^\x00-\x1f<>&"\']{1,64}\Z')
+
+
 # ==============================================================================
 # --- LOGGER SETUP (use shared CustomLogger) ---
 # ==============================================================================
@@ -1339,7 +1346,9 @@ class AuthHandler(SimpleHTTPRequestHandler):
     shares_stats_pattern = re.compile(r'^/api/(v[1-3])/shares/([A-Za-z0-9_\-]+)/stats$')
     public_share_pattern = re.compile(r'^/share/([A-Za-z0-9_\-]+)(/.*)?$')
     catbox_api_path = '/user/api.php'
-    auth_api_pattern = re.compile(r'^/auth/(register|login|logout|verify|verify_cancel)$')
+    auth_api_pattern = re.compile(
+        r'^/auth/(register|login|logout|verify|verify_cancel|config|forgot|reset|reset_check|'
+        r'email|email_check|google/(?:start|callback|finish|link|signup))$')
     zip_pattern          = re.compile(r'^/api/(v[1-3])/zip(/.*)?$')
     zip_meta_pattern     = re.compile(r'^/api/(v[1-3])/zip_meta(/.*)?$')
     zip_status_pattern   = re.compile(r'^/api/(v[1-3])/zip_status/([0-9a-f\-]{36})$')
@@ -1892,6 +1901,13 @@ class AuthHandler(SimpleHTTPRequestHandler):
         return peer
 
     # --- Authentication Middleware ---
+    def _session_token(self):
+        """The session token this request carries (header, else ?token=), or None."""
+        auth_header = self.headers.get('Authorization')
+        if auth_header and auth_header.startswith('Bearer '):
+            return auth_header.split(' ', 1)[1]
+        return parse_qs(urlparse(self.path).query).get('token', [None])[0]
+
     def _check_token_auth(self):
         """Checks for a Bearer token and validates it.
 
@@ -1899,15 +1915,7 @@ class AuthHandler(SimpleHTTPRequestHandler):
         (preferred) or as a ``?token=...`` query parameter which is useful for
         downloads opened in a new tab where headers are not preserved.
         """
-        # First try header
-        auth_header = self.headers.get('Authorization')
-        token = None
-        if auth_header and auth_header.startswith('Bearer '):
-            token = auth_header.split(' ', 1)[1]
-        else:
-            # fallback: check query string
-            parsed = urlparse(self.path)
-            token = parse_qs(parsed.query).get('token', [None])[0]
+        token = self._session_token()
         if not token:
             return None # No token provided
 
@@ -3426,6 +3434,13 @@ class AuthHandler(SimpleHTTPRequestHandler):
             command = auth_match.group(1)
             if command == 'verify':
                 return self.handle_auth_verify(parsed_url.query)
+            elif command == 'config':
+                return self._send_response(200, json.dumps({'google': google_login.enabled()}))
+            elif command in ('reset', 'email'):
+                # The token is in the #fragment, so the page asks for its state itself
+                return self._send_response(200, _render_snippet('account_page.html', MODE=command), 'text/html')
+            elif command == 'google/callback':
+                return self.handle_google_callback(parsed_url.query)
             else:
                 return self._send_response(405, json.dumps({"error": "Method Not Allowed"}))
 
@@ -3498,12 +3513,12 @@ class AuthHandler(SimpleHTTPRequestHandler):
                 return self._send_response(401, json.dumps({'error': 'Authentication required.'}))
             with _db_connect() as conn:
                 row = conn.execute(
-                    'SELECT id, username, nickname, email, is_admin, quota_bytes, quota_override, created_at, can_publish FROM users WHERE id = ?',
+                    'SELECT id, username, nickname, email, is_admin, quota_bytes, quota_override, created_at, can_publish, password_hash, google_sub FROM users WHERE id = ?',
                     (user_id,)
                 ).fetchone()
             if not row:
                 return self._send_response(404, json.dumps({'error': 'User not found.'}))
-            uid, uname, nick, email, adm, quota, qover, created, can_pub = row
+            uid, uname, nick, email, adm, quota, qover, created, can_pub, pw_hash, gsub = row
             eff_quota = quota if quota else _compute_dynamic_quota()
             usage = _get_user_disk_usage(uid)
             trash_bytes = _trash_size_used(uid)
@@ -3514,6 +3529,7 @@ class AuthHandler(SimpleHTTPRequestHandler):
                 'trash_bytes': trash_bytes,
                 'created_at': created,
                 'can_publish': bool(adm or can_pub),
+                'has_password': bool(pw_hash), 'google_linked': bool(gsub),
             }))
         
         if parsed_url.path == '/api/v1/policy/status':
@@ -3761,6 +3777,8 @@ class AuthHandler(SimpleHTTPRequestHandler):
                 post_body = self.rfile.read(content_len)
                 try:
                     data = json.loads(post_body)
+                    if not isinstance(data, dict):
+                        raise ValueError('not an object')
                 except Exception:
                     logging.exception("Failed to parse JSON body for auth endpoint")
                     return self._send_response(400, json.dumps({"error": "Invalid JSON body."}))
@@ -3773,8 +3791,19 @@ class AuthHandler(SimpleHTTPRequestHandler):
                     return self.handle_auth_verify_cancel(data)
                 if command == 'login':
                     return self.handle_auth_login(data)
-                if command == 'logout':
-                    return self.handle_auth_logout()
+                handler = {
+                    'forgot':        self.handle_auth_forgot,
+                    'reset_check':   self.handle_auth_reset_check,
+                    'reset':         self.handle_auth_reset,
+                    'email_check':   self.handle_auth_email_check,
+                    'email':         self.handle_auth_email_confirm,
+                    'google/start':  self.handle_google_start,
+                    'google/finish': self.handle_google_finish,
+                    'google/link':   self.handle_google_link,
+                    'google/signup': self.handle_google_signup,
+                }.get(command)
+                if handler:
+                    return handler(data)
                 return self._send_response(404, json.dumps({"error": "Not Found"}))
             except Exception:
                 logging.exception("Unexpected error handling auth request")
@@ -4050,12 +4079,44 @@ class AuthHandler(SimpleHTTPRequestHandler):
                 return self._send_response(400, json.dumps({'error': 'Unknown language.'}))
             if not updates:
                 return self._send_response(400, json.dumps({'error': 'Nothing to update. Allowed fields: nickname, email, lang.'}))
-            parts = ', '.join(f'{k} = ?' for k in updates)
-            vals  = [v.strip() for v in updates.values()] + [user_id]
+            updates = {k: v.strip() for k, v in updates.items()}
+            if 'nickname' in updates and not _NICKNAME_RE.match(updates['nickname']):
+                return self._auth_error(400, 'bad_nickname')
+            # The email can reset the password, so changing it takes the
+            # current password and a click on a link sent to the new address.
+            new_email = updates.pop('email', None)
             with _db_connect() as conn:
-                conn.execute(f'UPDATE users SET {parts} WHERE id = ?', vals)
-                conn.commit()
-            return self._send_response(200, json.dumps({'message': 'Profile updated.'}))
+                cur_email = conn.execute('SELECT email FROM users WHERE id = ?', (user_id,)).fetchone()[0]
+                if new_email == cur_email:
+                    new_email = None
+                if new_email and conn.execute('SELECT 1 FROM users WHERE LOWER(email) = LOWER(?) AND id != ?',
+                                              (new_email, user_id)).fetchone():
+                    return self._auth_error(409, 'taken_email')
+            if new_email:
+                if len(new_email) > 254 or not _EMAIL_RE.fullmatch(new_email):
+                    return self._auth_error(400, 'bad_email')
+                if not _rate_limit(self._client_ip(), 'auth'):
+                    return self._auth_error(429, 'rate')
+                password = data.get('current_password')
+                # 403, not 401: the app treats 401 as "session expired"
+                if not isinstance(password, str) or not password or len(password) > recovery.MAX_PASSWORD:
+                    return self._auth_error(403, 'password_needed')
+                if not check_password(user_id, password):
+                    return self._auth_error(403, 'wrong_password')
+            if updates:
+                parts = ', '.join(f'{k} = ?' for k in updates)
+                try:
+                    with _db_connect() as conn:
+                        conn.execute(f'UPDATE users SET {parts} WHERE id = ?', [*updates.values(), user_id])
+                        conn.commit()
+                except sqlite3.IntegrityError:
+                    return self._auth_error(409, 'taken_nickname')
+            if new_email:
+                if not recovery.mail_allowed(new_email):
+                    return self._auth_error(429, 'rate')
+                if not recovery.request_email_change(user_id, new_email):
+                    return self._auth_error(502, 'mail_failed')
+            return self._send_response(200, json.dumps({'message': 'Profile updated.', 'email_pending': new_email}))
 
         # Password change: PATCH /api/v1/me/password  {current_password, new_password}
         if parsed_url.path == '/api/v1/me/password':
@@ -4079,21 +4140,20 @@ class AuthHandler(SimpleHTTPRequestHandler):
             new_pw  = data.get('new_password', '')
             if not cur_pw or not new_pw:
                 return self._send_response(400, json.dumps({'error': 'current_password and new_password required.'}))
-            if len(new_pw) < 8:
-                return self._send_response(400, json.dumps({'error': 'New password must be at least 8 characters.'}))
-            if len(new_pw) > 1024:
-                return self._send_response(400, json.dumps({'error': 'New password too long.'}))
+            if not isinstance(cur_pw, str) or not isinstance(new_pw, str) or len(cur_pw) > recovery.MAX_PASSWORD:
+                return self._auth_error(403, 'wrong_password')
+            if not recovery.MIN_PASSWORD <= len(new_pw) <= recovery.MAX_PASSWORD:
+                return self._auth_error(400, 'bad_password')
+            if not check_password(user_id, cur_pw):
+                # 403, not 401: the app treats 401 as "session expired" and signs out
+                return self._auth_error(403, 'wrong_password')
+            new_hash, _ = hash_password(new_pw)
+            # Sign out every session but the one making this request
+            own = _hash_session_token(self._session_token() or '')
             with _db_connect() as conn:
-                row = conn.execute('SELECT password_hash FROM users WHERE id = ?', (user_id,)).fetchone()
-                if not row:
-                    return self._send_response(404, json.dumps({'error': 'User not found.'}))
-                stored_hash = row[0]
-                if not bcrypt.checkpw(_prepare_password(cur_pw), stored_hash.encode('utf-8')):  # ← P6
-                    return self._send_response(401, json.dumps({'error': 'Current password is incorrect.'}))
-                new_hash, _ = hash_password(new_pw)
                 conn.execute('UPDATE users SET password_hash = ?, salt = ? WHERE id = ?', (new_hash, '', user_id))
-                # Invalidate all existing sessions so other devices are logged out
-                conn.execute('DELETE FROM sessions WHERE user_id = ? AND session_token != (SELECT session_token FROM sessions WHERE user_id = ? ORDER BY expires_at DESC LIMIT 1)', (user_id, user_id))
+                conn.execute('DELETE FROM sessions WHERE user_id = ? AND session_token != ?', (user_id, own))
+                conn.execute('DELETE FROM password_resets WHERE user_id = ?', (user_id,))
                 conn.commit()
             return self._send_response(200, json.dumps({'message': 'Password changed. Other sessions have been logged out.'}))
 
@@ -4173,7 +4233,7 @@ class AuthHandler(SimpleHTTPRequestHandler):
         if self.trash_list_pattern.match(parsed_url.path):
             return self._handle_trash_empty()
 
-        _notif_del = re.match(r'^/api/v1/notifications/(\\d+)$', parsed_url.path)
+        _notif_del = re.match(r'^/api/v1/notifications/(\d+)$', parsed_url.path)
         if _notif_del:
             return self._handle_notifications_delete(int(_notif_del.group(1)))
 
@@ -4314,100 +4374,109 @@ class AuthHandler(SimpleHTTPRequestHandler):
 
 
     # --- Auth API Handlers ---
+    # Codes are stable: the app and account_page.html translate them; the
+    # English text is for API users.
+    _AUTH_ERRORS = {
+        'missing':         'Missing required fields.',
+        'rate':            'Too many attempts. Please wait and try again.',
+        'bad_username':    'Username must be 3–64 characters: Latin letters, digits, _ - .',
+        'bad_nickname':    'Nickname must be 1–64 characters and must not contain < > & " \' or control characters.',
+        'bad_email':       'A valid email address is required.',
+        'bad_password':    'Password must be 8–1024 characters.',
+        'taken_username':  'This username is already taken.',
+        'taken_nickname':  'This nickname is already taken.',
+        'taken_email':     'An account with this email already exists.',
+        'pending':         'A registration is already pending for that username, nickname or email.',
+        'mail_failed':     'The email could not be sent. Please try again later.',
+        'invalid':         'Invalid or expired link.',
+        'unverified':      'Confirm your email first: open the link we sent you.',
+        'wrong_password':  'Current password is incorrect.',
+        'password_needed': 'Enter your current password to change the email address.',
+        'google_off':      'Google sign-in is not available.',
+        'google_failed':   'Google sign-in failed. Please try again.',
+        'google_email':    'This Google account has no verified email address.',
+    }
+
+    def _auth_error(self, status, code):
+        return self._send_response(status, json.dumps({'error': self._AUTH_ERRORS[code], 'code': code}))
+
+    @staticmethod
+    def _taken_code(conn, username, nickname, email):
+        """Which of the three already belongs to an account ('' = none)."""
+        if conn.execute('SELECT 1 FROM users WHERE LOWER(email) = LOWER(?)', (email,)).fetchone():
+            return 'taken_email'
+        if conn.execute('SELECT 1 FROM users WHERE username = ?', (username,)).fetchone():
+            return 'taken_username'
+        if conn.execute('SELECT 1 FROM users WHERE nickname = ?', (nickname,)).fetchone():
+            return 'taken_nickname'
+        return ''
+
     def handle_auth_register(self, data):
-        """Handles user registration."""
+        """POST /auth/register {username, nickname, email, password}
+
+        Sending it again with the same password while the registration is still
+        pending replaces it: that is how "send again" and fixing a mistyped
+        address work. A different password means somebody else: 409.
+        """
         client_ip = self._client_ip()
         if not _rate_limit(client_ip, "auth"):
             logging.warning(f"Rate limit hit on register from {client_ip}")
-            return self._send_response(429, json.dumps({"error": "Too many attempts. Please wait a minute."}))
-        username = data.get('username')
-        nickname = data.get('nickname')
-        email = data.get('email')
-        password = data.get('password')
+            return self._auth_error(429, 'rate')
+        fields = [data.get(k) for k in ('username', 'nickname', 'email', 'password')]
+        if not all(isinstance(v, str) and v for v in fields):
+            return self._auth_error(400, 'missing')
+        username, nickname, email = (v.strip() for v in fields[:3])
+        password = fields[3]
+        if not _USERNAME_RE.match(username):
+            return self._auth_error(400, 'bad_username')
+        if not _NICKNAME_RE.match(nickname):
+            return self._auth_error(400, 'bad_nickname')
+        # B17: also keeps line breaks out of the mail header
+        if len(email) > 254 or not _EMAIL_RE.fullmatch(email):
+            return self._auth_error(400, 'bad_email')
+        if not recovery.MIN_PASSWORD <= len(password) <= recovery.MAX_PASSWORD:
+            return self._auth_error(400, 'bad_password')
 
-        if not all([username, nickname, email, password]):
-            return self._send_response(400, json.dumps({"error": "Missing required fields."}))
-
-        # N12: Enforce maximum field lengths before any expensive hashing
-        _MAX_USERNAME = 64
-        _MAX_NICKNAME = 64
-        _MAX_EMAIL    = 254   # RFC 5321 maximum
-        _MAX_PASSWORD = 1024  # bcrypt only uses first 72 bytes, but with new pre-hash it's now well above that; cap are not needed but wanted
-        if (len(username) > _MAX_USERNAME or
-                len(nickname) > _MAX_NICKNAME or
-                len(email)    > _MAX_EMAIL    or
-                len(password) > _MAX_PASSWORD):
-            return self._send_response(
-                400, json.dumps({'error': 'One or more fields exceed the maximum allowed length.'})
-            )
-        if not _re.match(r'^[A-Za-z0-9_\-\.]{3,64}$', username):
-            return self._send_response(
-                400, json.dumps({'error': 'Username must be 3–64 characters: letters, digits, _ - .'})
-            )
-        # B17: nickname is a free-text display name (unicode letters/spaces are
-        # fine — the UI is bilingual) but must reject control characters and
-        # the handful of characters that make it unsafe to render if any future
-        # view ever forgets to HTML-escape it.
-        if not _re.match(r'^[^\x00-\x1f<>&"\']{1,64}$', nickname.strip()):
-            return self._send_response(
-                400, json.dumps({'error': 'Nickname must not contain control characters or < > & " \' and cannot be blank.'})
-            )
-        # B17: email had no format check at all — garbage addresses silently
-        # created a dead pending_verifications row, and an unchecked value
-        # lands directly in an SMTP header (msg['To']) in send_verification_email.
-        if '\r' in email or '\n' in email or not _EMAIL_RE.match(email):
-            return self._send_response(400, json.dumps({'error': 'A valid email address is required.'}))
-
+        same = '(username = ? OR nickname = ? OR LOWER(email) = LOWER(?))'
+        ident = (username, nickname, email)
         with _db_connect() as conn:
-            cursor = conn.cursor()
-            # Check against confirmed users first
-            cursor.execute("SELECT id FROM users WHERE username = ? OR nickname = ? OR email = ?", (username, nickname, email))
-            if cursor.fetchone():
-                return self._send_response(409, json.dumps({"error": "Username, nickname, or email already exists."}))
-            # Also ensure we don't already have a *non-expired* pending verification for the same details.
-            # Expired rows are ignored here; the stale row is overwritten by the DELETE+INSERT below.
-            cursor.execute(
-                "SELECT id FROM pending_verifications WHERE (username = ? OR nickname = ? OR email = ?) AND expires_at > CURRENT_TIMESTAMP",
-                (username, nickname, email)
-            )
-            if cursor.fetchone():
-                return self._send_response(409, json.dumps({"error": "A registration is already pending for that username, nickname or email."}))
+            taken = self._taken_code(conn, *ident)
+            pending = conn.execute(f'SELECT id, password_hash FROM pending_verifications WHERE {same} '
+                                   'AND expires_at > CURRENT_TIMESTAMP', ident).fetchall()
+        if taken:
+            return self._auth_error(409, taken)
+        # At most three rows can match (one per unique column)
+        if not all(self._pending_password_ok(password, h) for _id, h in pending):
+            return self._auth_error(409, 'pending')
+        if not recovery.mail_allowed(email):
+            return self._auth_error(429, 'rate')
 
         password_hash, salt = hash_password(password)
-        verification_token = secrets.token_urlsafe(32)
-        # B14: SQLite's CURRENT_TIMESTAMP (used in every expiry comparison) is
-        # UTC and formatted 'YYYY-MM-DD HH:MM:SS'. datetime.now().isoformat()
-        # is both naive-local (wrong instant) AND 'T'-separated with
-        # microseconds — the 'T' (0x54) sorts *after* a space (0x20) in a
-        # plain TEXT comparison, so on any day where the calendar date still
-        # matches, "expires_at > CURRENT_TIMESTAMP" was true regardless of the
-        # actual time, i.e. tokens practically never expired same-day. Match
-        # the format exactly and use real UTC.
+        token = secrets.token_urlsafe(32)
+        # B14: UTC in SQLite's own TEXT format, compared with CURRENT_TIMESTAMP
         expires_at = (datetime.now(timezone.utc) + timedelta(hours=1)).strftime('%Y-%m-%d %H:%M:%S')
-        signup_lang = pick_lang(self)   # app language (fd_lang cookie) or the browser's
-
-        with _db_connect() as conn:
-            cursor = conn.cursor()
-            try:
-                # Purge any expired rows for the same identity before inserting the fresh one
-                cursor.execute(
-                    "DELETE FROM pending_verifications WHERE (username = ? OR nickname = ? OR email = ?) AND expires_at <= CURRENT_TIMESTAMP",
-                    (username, nickname, email)
-                )
-                cursor.execute(
-                    "INSERT INTO pending_verifications (username, nickname, email, password_hash, salt, verification_token, expires_at, lang) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    (username, nickname, email, password_hash, salt, verification_token, expires_at, signup_lang)
-                )
+        lang = pick_lang(self)   # app language (fd_lang cookie) or the browser's
+        try:
+            with _db_connect() as conn:
+                conn.executemany('DELETE FROM pending_verifications WHERE id = ?', [(i,) for i, _h in pending])
+                conn.execute(f'DELETE FROM pending_verifications WHERE {same} '
+                             'AND expires_at <= CURRENT_TIMESTAMP', ident)
+                conn.execute(
+                    'INSERT INTO pending_verifications (username, nickname, email, password_hash, salt, '
+                    'verification_token, expires_at, lang) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                    (*ident, password_hash, salt, token, expires_at, lang))
                 conn.commit()
-            except sqlite3.IntegrityError as ie:
-                # This should be rare due to our earlier checks but may occur in race
-                logging.warning(f"Integrity error when inserting pending_verification: {ie}")
-                return self._send_response(409, json.dumps({"error": "Username, nickname, or email already exists (pending)."}))
+        except sqlite3.IntegrityError:
+            return self._auth_error(409, 'pending')      # lost a race for the name
 
-        if send_verification_email(email, verification_token, username, lang=signup_lang):
-            return self._send_response(201, json.dumps({"message": "Registration successful. Please check your email to verify your account."}))
-        else:
-            return self._send_response(500, json.dumps({"error": "Failed to send verification email."}))
+        if not send_verification_email(email, token, username, lang=lang):
+            return self._auth_error(502, 'mail_failed')  # the row stays: trying again replaces it
+        return self._send_response(201, json.dumps({
+            "message": "Registration successful. Please check your email to verify your account."}))
+
+    @staticmethod
+    def _pending_password_ok(password, stored_hash):
+        return bcrypt.checkpw(_prepare_password(password), stored_hash.encode('utf-8'))
 
     def _pending_by_token(self, token):
         """Non-expired pending registration for a verification token, or None."""
@@ -4494,86 +4563,197 @@ class AuthHandler(SimpleHTTPRequestHandler):
         return self._send_response(200, json.dumps({"ok": True}))
 
     def handle_auth_login(self, data):
-        """Handles user login and issues a session token."""
+        """POST /auth/login {username, password} — username may be the email."""
         client_ip = self._client_ip()
         if not _rate_limit(client_ip, "auth"):
             logging.warning(f"Rate limit hit on login from {client_ip}")
-            return self._send_response(429, json.dumps({"error": "Too many login attempts. Please wait a minute."}))
-        username = data.get('username', '')
-        password = data.get('password', '')
-        if not username or not password:
+            return self._send_response(429, json.dumps({
+                "error": "Too many login attempts. Please wait a minute.", "code": "rate"}))
+        login, password = data.get('username'), data.get('password')
+        if not (isinstance(login, str) and login.strip() and isinstance(password, str) and password):
             return self._send_response(400, json.dumps({'error': 'Username and password required.'}))
-
-        # P5: Mirror the registration caps to prevent bcrypt DoS on the login path
-        _MAX_USERNAME_LOGIN = 64
-        _MAX_PASSWORD_LOGIN = 1024
-        if len(username) > _MAX_USERNAME_LOGIN or len(password) > _MAX_PASSWORD_LOGIN:
-            # Return 401, not 400 — avoids leaking that the *length* was the problem
-            return self._send_response(401, json.dumps({'error': 'Invalid credentials.'}))
+        login = login.strip()
+        bad = json.dumps({'error': 'Invalid credentials.', 'code': 'bad_login'})
+        # P5: caps, so a huge password can't be used to burn CPU
+        if len(login) > 254 or len(password) > recovery.MAX_PASSWORD:
+            return self._send_response(401, bad)
 
         with _db_connect() as conn:
-            cursor = conn.cursor()
-            cursor.execute("SELECT id, password_hash, salt FROM users WHERE username = ?", (username,))
-            user = cursor.fetchone()
+            user = conn.execute("SELECT id FROM users WHERE username = ?", (login,)).fetchone()
+            if not user and '@' in login:
+                user = recovery.find_user_by_email(conn, login)
+            waiting = None if user else conn.execute(
+                'SELECT password_hash FROM pending_verifications WHERE (username = ? OR LOWER(email) = LOWER(?)) '
+                'AND expires_at > CURRENT_TIMESTAMP', (login, login)).fetchone()
+        if user and check_password(user[0], password):
+            return self._send_response(200, json.dumps(issue_session(user[0])))
+        # Signed up but never pressed the button in the email: say so, but only
+        # to someone who knows the password.
+        if waiting and self._pending_password_ok(password, waiting[0]):
+            return self._auth_error(403, 'unverified')
+        logging.info(f"Login failed for {'user_id=%s' % user[0] if user else 'unknown user'}")
+        return self._send_response(401, bad)
 
-            if not user:
-                logging.info(f"Login attempt for unknown user: {username}")
-                return self._send_response(401, json.dumps({"error": "Invalid credentials."}))
+    # --- Password reset / email change (core/recovery.py) ---
 
-            user_id, stored_hash, salt = user
+    def handle_auth_forgot(self, data):
+        """POST /auth/forgot {email} — always the same answer (see request_reset)."""
+        if not _rate_limit(self._client_ip(), 'forgot', max_hits=5):
+            return self._auth_error(429, 'rate')
+        email = data.get('email')
+        if not isinstance(email, str) or len(email) > 254 or not _EMAIL_RE.fullmatch(email.strip()):
+            return self._auth_error(400, 'bad_email')
+        threading.Thread(target=recovery.request_reset, args=(email.strip(),), daemon=True).start()
+        return self._send_response(200, json.dumps({'ok': True}))
 
-            # Transparent bcrypt migration:
-            # - New hashes start with '$2b$' (bcrypt). Verify with bcrypt.checkpw.
-            # - Old hashes are hex strings (SHA-256). Verify with the legacy path,
-            #   then immediately re-hash with bcrypt and update the DB row so the
-            #   user migrates silently on their next successful login.
-            if stored_hash.startswith('$2b$'):
-                # bcrypt path — timing-safe by design
-                if not bcrypt.checkpw(_prepare_password(password), stored_hash.encode('utf-8')):  # ← P6
-                    # Legacy check — user has a pre-P6 hash
-                    if bcrypt.checkpw(password.encode('utf-8'), stored_hash.encode('utf-8')):
-                        # Upgrade their hash transparently
-                        new_hash = bcrypt.hashpw(_prepare_password(password), bcrypt.gensalt(rounds=12))
-                        conn.execute('UPDATE users SET password_hash = ? WHERE id = ?', (new_hash.decode(), user_id))
-                        conn.commit()
-                        # login proceeds normally
-                    else:
-                        return self._send_response(401, json.dumps({'error': 'Invalid credentials.'}))
-            else:
-                # Legacy SHA-256 path
-                legacy_hash, _ = _sha256_hash(password, salt)
-                if not secrets.compare_digest(legacy_hash, stored_hash):
-                    logging.info(f"Login failed for user_id={user_id} (username={username}): sha256 mismatch")
-                    return self._send_response(401, json.dumps({"error": "Invalid credentials."}))
-                # Upgrade in place — store bcrypt hash, clear the now-unused salt column
-                new_hash, _ = hash_password(password)
-                cursor.execute(
-                    "UPDATE users SET password_hash=?, salt=? WHERE id=?",
-                    (new_hash, '', user_id)
-                )
-                logging.info(f"Migrated user_id={user_id} from SHA-256 to bcrypt on login")
+    def handle_auth_reset_check(self, data):
+        if not _rate_limit(self._client_ip(), 'auth'):
+            return self._auth_error(429, 'rate')
+        username = recovery.reset_username(data.get('token'))
+        if not username:
+            return self._auth_error(400, 'invalid')
+        return self._send_response(200, json.dumps({'username': username}))
 
-            # Issue a new session token
-            session_token = secrets.token_urlsafe(32)
-            _token_hash   = _hash_session_token(session_token)   # ← P1
-            # B14: UTC + SQLite's own TEXT format — see the pending_verifications
-            # comment above for why this must not be a naive local datetime.
-            expires_at = (datetime.now(timezone.utc) + timedelta(days=7)).strftime('%Y-%m-%d %H:%M:%S')  # Session expires in 7 days
-            cursor.execute(
-                "INSERT INTO sessions (user_id, session_token, expires_at) VALUES (?, ?, ?)",
-                (user_id, _token_hash, expires_at)               # ← store hash
-            )
-            conn.commit()
-            conn.execute("DELETE FROM sessions WHERE expires_at <= CURRENT_TIMESTAMP")
-            conn.commit()
+    def handle_auth_reset(self, data):
+        """POST /auth/reset {token, password}"""
+        if not _rate_limit(self._client_ip(), 'auth'):
+            return self._auth_error(429, 'rate')
+        password = data.get('password')
+        if not isinstance(password, str) or not recovery.MIN_PASSWORD <= len(password) <= recovery.MAX_PASSWORD:
+            return self._auth_error(400, 'bad_password')
+        if not recovery.reset_password(data.get('token'), password):
+            return self._auth_error(400, 'invalid')
+        return self._send_response(200, json.dumps({'ok': True}))
 
+    def handle_auth_email_check(self, data):
+        if not _rate_limit(self._client_ip(), 'auth'):
+            return self._auth_error(429, 'rate')
+        email = recovery.pending_email(data.get('token'))
+        if not email:
+            return self._auth_error(400, 'invalid')
+        return self._send_response(200, json.dumps({'email': email}))
+
+    def handle_auth_email_confirm(self, data):
+        """POST /auth/email {token}"""
+        if not _rate_limit(self._client_ip(), 'auth'):
+            return self._auth_error(429, 'rate')
+        result = recovery.confirm_email_change(data.get('token'))
+        if result != 'ok':
+            return self._auth_error(409 if result == 'taken' else 400,
+                                    'taken_email' if result == 'taken' else 'invalid')
+        return self._send_response(200, json.dumps({'ok': True}))
+
+    # --- Sign in with Google (core/google_login.py) ---
+
+    def _google_blocked(self):
+        """Sends the error and returns True when the request can't go on."""
+        if not google_login.enabled():
+            self._auth_error(404, 'google_off')
+        elif not _rate_limit(self._client_ip(), 'auth'):
+            self._auth_error(429, 'rate')
+        else:
+            return False
+        return True
+
+    def handle_google_start(self, data):
+        if self._google_blocked():
+            return
+        return self._send_response(200, json.dumps(google_login.start()))
+
+    def handle_google_callback(self, query):
+        """GET /auth/google/callback — Google sends the browser here; hand the
+        code to the app in the #fragment. The app checks the state."""
+        q = parse_qs(query)
+        host = urlparse(PUBLIC_BASE_URL).hostname or ''
+        home = '/' if host == 'fluxdrop.me' or host.endswith('.fluxdrop.me') else '/fluxdrop_pp/'
+        out = {'google': '1', 'state': q.get('state', [''])[0]}
+        if 'code' in q:
+            out['code'] = q['code'][0]
+        else:
+            out['error'] = q.get('error', ['failed'])[0]
+        # A page, not a 302: the HTTPS front (server_https.py) follows redirects
+        # itself, so the browser would never see the Location.
+        target = json.dumps(PUBLIC_BASE_URL + home + '#' + _up.urlencode(out)).replace('<', '\\u003c')
+        return self._send_response(200, '<!DOCTYPE html><meta charset="utf-8"><meta name="referrer" '
+                                   'content="no-referrer"><title>FluxDrop</title>'
+                                   f'<script>location.replace({target})</script>', 'text/html')
+
+    def handle_google_finish(self, data):
+        """POST /auth/google/finish {code, state} → a session, or what's still
+        needed: next='link' (the email has an account) / next='signup'."""
+        if self._google_blocked():
+            return
+        try:
+            who = google_login.finish(data.get('code'), data.get('state'))
+        except google_login.GoogleLoginError as e:
+            return self._auth_error(400, 'google_email' if str(e) == 'email' else 'google_failed')
         with _db_connect() as conn:
-            _adm = conn.execute('SELECT is_admin FROM users WHERE id = ?', (user_id,)).fetchone()
-        _is_admin = bool(_adm[0]) if _adm else False
-        return self._send_response(200, json.dumps({
-            "message": "Login successful.", "token": session_token,
-            "username": username, "is_admin": _is_admin, "id": user_id
-        }))
+            linked = conn.execute('SELECT id FROM users WHERE google_sub = ?', (who['sub'],)).fetchone()
+            same_email = conn.execute('SELECT 1 FROM users WHERE LOWER(email) = LOWER(?)',
+                                      (who['email'],)).fetchone()
+        if linked:
+            return self._send_response(200, json.dumps(issue_session(linked[0])))
+        # An existing account is never linked just because the email matches:
+        # addresses on older accounts could be changed without confirming them.
+        out = {'next': 'link' if same_email else 'signup',
+               'ticket': google_login.make_ticket(who), 'email': who['email']}
+        if not same_email:
+            out['username'] = re.sub(r'[^A-Za-z0-9_.\-]', '', who['email'].split('@')[0])[:64]
+            out['nickname'] = re.sub(r'[\x00-\x1f<>&"\']', '', who['name']).strip()[:64]
+        return self._send_response(200, json.dumps(out))
+
+    def handle_google_link(self, data):
+        """POST /auth/google/link {ticket, password} — connect an existing account."""
+        if self._google_blocked():
+            return
+        who = google_login.read_ticket(data.get('ticket'))
+        if not who:
+            return self._auth_error(400, 'google_failed')
+        password = data.get('password')
+        with _db_connect() as conn:
+            user = recovery.find_user_by_email(conn, who['email'])
+        if (not user or not isinstance(password, str) or len(password) > recovery.MAX_PASSWORD
+                or not check_password(user[0], password)):
+            return self._auth_error(403, 'wrong_password')
+        google_login.drop_ticket(data.get('ticket'))
+        try:
+            with _db_connect() as conn:
+                conn.execute('UPDATE users SET google_sub = ? WHERE id = ?', (who['sub'], user[0]))
+                conn.commit()
+        except sqlite3.IntegrityError:
+            return self._auth_error(409, 'google_failed')
+        logging.info(f"Google login linked to user_id={user[0]}")
+        return self._send_response(200, json.dumps(issue_session(user[0])))
+
+    def handle_google_signup(self, data):
+        """POST /auth/google/signup {ticket, username, nickname} — new account.
+        Google has verified the address, so there is no confirmation email."""
+        if self._google_blocked():
+            return
+        who = google_login.read_ticket(data.get('ticket'))
+        if not who:
+            return self._auth_error(400, 'google_failed')
+        username, nickname = data.get('username'), data.get('nickname')
+        if not isinstance(username, str) or not _USERNAME_RE.match(username.strip()):
+            return self._auth_error(400, 'bad_username')
+        if not isinstance(nickname, str) or not _NICKNAME_RE.match(nickname.strip()):
+            return self._auth_error(400, 'bad_nickname')
+        username, nickname = username.strip(), nickname.strip()
+        with _db_connect() as conn:
+            taken = self._taken_code(conn, username, nickname, who['email'])
+            if taken:
+                return self._auth_error(409, taken)
+            try:
+                user_id = conn.execute(
+                    'INSERT INTO users (username, nickname, email, password_hash, salt, lang, google_sub) '
+                    "VALUES (?, ?, ?, '', '', ?, ?)",
+                    (username, nickname, who['email'], pick_lang(self), who['sub'])).lastrowid
+                conn.commit()
+            except sqlite3.IntegrityError:
+                return self._auth_error(409, 'google_failed')
+        google_login.drop_ticket(data.get('ticket'))
+        logging.info(f"Account created with Google: {username}")
+        return self._send_response(201, json.dumps(issue_session(user_id)))
 
     def handle_auth_logout(self):
         """Handles user logout by deleting the session token."""
@@ -8087,6 +8267,10 @@ def _token_purge_worker():
                 conn.commit()
         except Exception:
             logging.exception('TokenPurge: failed to purge pending_verifications')
+        try:
+            recovery.purge_expired()
+        except Exception:
+            logging.exception('TokenPurge: failed to purge reset links')
 
         # Privacy Policy §7: deleted accounts' files after the grace period,
         # closed content reports after 1 year.

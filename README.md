@@ -1,4 +1,4 @@
-# FluxDrop & server `v0.22.0.61`
+# FluxDrop & server `v0.22.0.62`
 Self-hosted file hosting (FluxDrop) plus the rest of my home server, in one
 repo. Anyone can use it.
 
@@ -12,6 +12,17 @@ repo. Anyone can use it.
 
 ### FluxDrop (UI)
 **Added**
+- Forgot password: "Forgot password?" emails a link (1 hour, works once);
+  using it signs out all devices and tells the owner by email
+- Sign in with the username **or** the email
+- Sign-up explains its rules next to each field, in the app's language, and
+  checks them before sending; afterwards "Check your inbox" can send the
+  email again or fix a mistyped address (before: wait an hour). Signing in
+  before confirming says so instead of "Invalid credentials". After
+  confirming, the sign-in form opens with the name filled in
+- "Continue with Google", hidden until configured (`google.env.sample`)
+- Changing the account's email needs the current password and a click on a
+  link sent to the new address; the old address is told
 - A shared **file** opened in a browser now shows a page: name, size, a
   Download button and, with "Allow preview", the video / image / audio /
   text right on the page (plus link previews in chats via `og:` tags).
@@ -107,6 +118,10 @@ repo. Anyone can use it.
 - See [TESTING.md](./TESTING.md) for what still needs checking
 
 **Fixed**
+- Changing the password could sign out the device you used and keep another
+  one signed in; now it always keeps yours
+- A verification email that couldn't be sent was reported as sent
+- Upload notification subscriptions couldn't be deleted (always 404)
 - Several uploads running at once (folders dropped one after another) now
   end with ONE "upload finished" notification counting all their files —
   before, each folder's notification replaced the last one with only its own

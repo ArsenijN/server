@@ -187,7 +187,9 @@ h1{margin:0 0 8px;font-size:22px}
     try {
       const res = await post('/auth/verify');
       if (res.ok) {
-        state = 'done'; errKey = ''; render();
+        state = 'done'; errKey = '';
+        try { sessionStorage.setItem('fd_login_hint', D.username); } catch (e) {}
+        render();
         setTimeout(() => { location.href = APP_HOME + '?verified=1'; }, 1800);
       } else handleFail(res);
     } catch (e) { errKey = 'failed'; render(); }

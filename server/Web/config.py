@@ -29,6 +29,7 @@ def _load_env_file(path):
 
 # try common names; user can create one locally
 _load_env_file(os.path.join(SECRETS_DIR, 'smtp.env'))
+_load_env_file(os.path.join(SECRETS_DIR, 'google.env'))
 _load_env_file(os.path.join(SECRETS_DIR, 'credentials_local.env'))
 _load_env_file(os.path.join(SECRETS_DIR, 'vars.env'))
 
@@ -101,6 +102,10 @@ SMTP_REPLY_TO = os.getenv('SMTP_REPLY_TO', '')
 # inbox that receives new content-report alerts (falls back to CONTACT_EMAIL).
 CONTACT_EMAIL = os.getenv('CONTACT_EMAIL', '')
 REPORT_NOTIFY_EMAIL = os.getenv('REPORT_NOTIFY_EMAIL', '') or CONTACT_EMAIL
+
+# "Continue with Google" (core/google_login.py). Off while either is empty.
+GOOGLE_CLIENT_ID = os.getenv('GOOGLE_CLIENT_ID', '')
+GOOGLE_CLIENT_SECRET = os.getenv('GOOGLE_CLIENT_SECRET', '')
 
 # How many days of server logs to keep (daily rotation at midnight). The
 # Privacy Policy promises 90 — change both together.

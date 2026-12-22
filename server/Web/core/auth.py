@@ -1,13 +1,13 @@
-import bcrypt, secrets, hashlib, time, logging, smtplib, os, re
+import bcrypt, secrets, hashlib, time, logging, os, re
 import base64 as _base64
 import html as _html
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from core.db import _db_connect
 from core.rate_limit import _rate_limit
-from config import SMTP_SERVER, SMTP_PORT, SMTP_SENDER_EMAIL, SMTP_SENDER_PASSWORD, SMTP_REPLY_TO, CONTACT_EMAIL
+from config import SMTP_REPLY_TO, CONTACT_EMAIL
 from core.snippets import _render_snippet, tr as _tr
-from core.mailer import send_message
+from core.mailer import send_message, smtp_configured
 from config import PUBLIC_DOMAIN, HTTPS_PORT, SERVE_DIRECTORY, PUBLIC_BASE_URL
 from email.mime.image import MIMEImage
 from datetime import datetime, timedelta, timezone
@@ -42,29 +42,77 @@ def hash_password(password: str, salt=None) -> tuple[str, str]:
     hashed = bcrypt.hashpw(_prepare_password(password), bcrypt.gensalt(rounds=12))   # ← P6
     return hashed.decode('utf-8'), ''
 
+def check_password(user_id: int, password: str) -> bool:
+    """Is this the account's password? Old hash formats are upgraded on success."""
+    with _db_connect() as conn:
+        row = conn.execute('SELECT password_hash, salt FROM users WHERE id = ?', (user_id,)).fetchone()
+    if not row or not row[0]:
+        return False                      # signed up with Google, no password set
+    stored, salt = row
+    if stored.startswith('$2b$'):
+        if bcrypt.checkpw(_prepare_password(password), stored.encode('utf-8')):
+            return True
+        # Pre-P6 hashes: bcrypt over the raw password (max 72 bytes)
+        raw = password.encode('utf-8')
+        if len(raw) > 72 or not bcrypt.checkpw(raw, stored.encode('utf-8')):
+            return False
+    elif not secrets.compare_digest(_sha256_hash(password, salt)[0], stored):
+        return False
+    new_hash, new_salt = hash_password(password)
+    with _db_connect() as conn:
+        conn.execute('UPDATE users SET password_hash = ?, salt = ? WHERE id = ?', (new_hash, new_salt, user_id))
+        conn.commit()
+    logging.info(f"Upgraded password hash for user_id={user_id}")
+    return True
+
+
+def issue_session(user_id: int) -> dict:
+    """Create a 7-day session; returns the JSON body the app expects from a login."""
+    raw = secrets.token_urlsafe(32)
+    # B14: UTC in SQLite's own TEXT format
+    expires_at = (datetime.now(timezone.utc) + timedelta(days=7)).strftime('%Y-%m-%d %H:%M:%S')
+    with _db_connect() as conn:
+        username, is_admin = conn.execute(
+            'SELECT username, is_admin FROM users WHERE id = ?', (user_id,)).fetchone()
+        conn.execute('INSERT INTO sessions (user_id, session_token, expires_at) VALUES (?, ?, ?)',
+                     (user_id, _hash_session_token(raw), expires_at))   # P1: only the hash
+        conn.execute('DELETE FROM sessions WHERE expires_at <= CURRENT_TIMESTAMP')
+        conn.commit()
+    return {'message': 'Login successful.', 'token': raw, 'username': username,
+            'is_admin': bool(is_admin), 'id': user_id}
+
+
 def send_verification_email(email, token, username, lang='en'):
-    """Sends a verification email to the user.
+    """Send the sign-up confirmation link; False when it could not be sent."""
+    return send_action_email('verify', email, username,
+                             f"{PUBLIC_BASE_URL}/auth/verify?token={token}", lang)
 
-    The function can operate in three modes:
-    1. **Simulation** – when SMTP settings are missing or explicitly
-       left as placeholders.  In this case we log the verification link and
-       return ``True`` so the caller treats the address as "sent".
-    2. **Real send** – when all SMTP parameters are present.  A failure
-       during the SMTP transaction is logged but does **not** cause the
-       registration to fail; we fall back to simulation in that scenario.
-    3. **Error** – only if an unexpected exception occurs *outside* the
-       SMTP block (such as formatting the message) will we return ``False``.
+
+# kind -> locale keys: subject, intro, after, button, expiry note, "why you got this"
+_ACTION_KEYS = {
+    'verify':      ('email_verify_subject', 'email_thanks', 'email_after',
+                    'email_verify_btn', 'email_expires', 'email_why'),
+    'reset':       ('email_reset_subject', 'email_reset_intro', 'email_reset_after',
+                    'email_reset_btn', 'email_reset_expires', 'email_reset_why'),
+    'emailchange': ('email_change_subject', 'email_change_intro', 'email_change_after',
+                    'email_change_btn', 'email_change_expires', 'email_change_why'),
+}
+
+
+def send_action_email(kind, email, username, link, lang='en') -> bool:
+    """Send an email with one button (see _ACTION_KEYS).
+
+    Without SMTP settings (development) the link is logged and this returns
+    True. With them, a failed send returns False and the link is NOT logged:
+    a reset link in the log would be as good as the password.
     """
-    verification_link = f"{PUBLIC_BASE_URL}/auth/verify?token={token}"
-
-    # If essential SMTP configuration is missing, simulate and log.
-    if not SMTP_SERVER or not SMTP_SENDER_EMAIL or not SMTP_SENDER_PASSWORD:
-        logging.error("SMTP configuration incomplete; simulating verification email.")
-        logging.info(f"EMAIL SIMULATION: Verification link for {email}: {verification_link}")
+    k_subject, k_intro, k_after, k_btn, k_expires, k_why = _ACTION_KEYS[kind]
+    if not smtp_configured():
+        logging.error("SMTP configuration incomplete; simulating email.")
+        logging.info(f"EMAIL SIMULATION ({kind}): link for {email}: {link}")
         return True
 
-    # Compose the message once, regardless of send outcome.
-    subject = _tr(lang, 'email_verify_subject')
+    subject = _tr(lang, k_subject)
 
     # Gmail blocks SVG entirely; only raster formats work. icon.svg is an
     # Inkscape wrapper around a single embedded data:image/png;base64 raster,
@@ -112,11 +160,15 @@ def send_verification_email(email, token, username, lang='en'):
             '{addr}', f'<a href="mailto:{support_addr}" style="color:#64748b">{support_addr}</a>')
         + '</p>'
         if support_addr else '')
-    html_body = _render_snippet('email_verification.html', lang=lang,
+    html_body = _render_snippet('email_action.html', lang=lang,
         icon_img=icon_img,
         username=_html.escape(username),
-        verification_link=verification_link,
-        email=_html.escape(email),
+        link=_html.escape(link),
+        intro=_html.escape(_tr(lang, k_intro)),
+        after=_html.escape(_tr(lang, k_after)),
+        button=_html.escape(_tr(lang, k_btn)),
+        expires=_html.escape(_tr(lang, k_expires)),
+        why=_html.escape(_tr(lang, k_why, email=email)),
         support_html=support_html,
     )
 
@@ -129,11 +181,11 @@ def send_verification_email(email, token, username, lang='en'):
     alt = MIMEMultipart('alternative')
     alt.attach(MIMEText(
         f"{_tr(lang, 'email_hello')} {username},\n\n"
-        f"{_tr(lang, 'email_thanks')}\n"
-        f"{verification_link}\n\n"
-        f"{_tr(lang, 'email_after')}\n\n"
-        f"{_tr(lang, 'email_expires')}\n\n"
-        f"{_tr(lang, 'email_why', email=email)}\n"
+        f"{_tr(lang, k_intro)}\n"
+        f"{link}\n\n"
+        f"{_tr(lang, k_after)}\n\n"
+        f"{_tr(lang, k_expires)}\n\n"
+        f"{_tr(lang, k_why, email=email)}\n"
         + (_tr(lang, 'email_support', addr=support_addr) + "\n" if support_addr else "")
         + f"\nFluxDrop - {_tr(lang, 'email_tagline')}",
         'plain'
@@ -151,13 +203,12 @@ def send_verification_email(email, token, username, lang='en'):
         msg.attach(img_part)
 
     if send_message(msg, [email]):
-        logging.info(f"Verification email sent to {email}")
+        logging.info(f"Email '{kind}' sent to {email}")
         return True
-    # don't let SMTP errors interrupt registration flow; log and simulate
-    logging.error(f"Failed to send verification email to {email}, falling back to simulation")
-    logging.info(f"EMAIL SIMULATION: Verification link for {email}: {verification_link}")
-    return True
-    
+    logging.error(f"Failed to send email '{kind}' to {email}")
+    return False
+
+
 # ==============================================================================
 # --- DOWNLOAD TOKEN HELPERS ---
 # Download tokens are short-lived (default 60 s), file-scoped, and single-use.

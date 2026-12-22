@@ -321,8 +321,14 @@ usages, for example the abuse
 (the page auto-translates English text one way only; open dialogs would
 have to be rebuilt). FE V2: render every text through t() and re-render on
 language change
-- [ ] Login with Google (OAuth; link to an existing account by verified
-email)
+- [ ] Login with Google
+  - Done, needs the Google client: steps in
+  `server/Web/secrets_samples/google.env.sample`. The button stays hidden
+  until then. An existing account is linked after entering its password once,
+  not by email alone
+- [ ] "Protected" upload checkbox: the welcome tour says such files don't show
+in share listings, but no share code checks the flag — make it work or
+remove the checkbox and the card
 - [ ] Dynamic page building (footer and header are shared, the body is
 different, if it's blogs - text of the blogs are changing, etc.)
 - [ ] Divide snippets to dedicated HTML, JS and CSS (no inline scripts/styles)

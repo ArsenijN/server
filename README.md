@@ -1,4 +1,4 @@
-# FluxDrop & server `v0.22.0.62`
+# FluxDrop & server `v0.22.0.63`
 Self-hosted file hosting (FluxDrop) plus the rest of my home server, in one
 repo. Anyone can use it.
 
@@ -12,6 +12,14 @@ repo. Anyone can use it.
 
 ### FluxDrop (UI)
 **Added**
+- Profile → "Your data": download all files (ZIP), download your data (JSON)
+  or delete the account. A deleted account is locked at once and erased after
+  30 days; until then: sign in → emailed link → accept the policies → it's back
+- Not accepting the policies no longer signs you out: you can still download
+  your files and data or delete the account. Uploading and sharing wait until
+  you accept, and the server checks that too
+- The Privacy Policy asks "I have read", not "I agree"
+- Admin panel: deleted accounts stay listed for 30 days with a Restore button
 - Forgot password: "Forgot password?" emails a link (1 hour, works once);
   using it signs out all devices and tells the owner by email
 - Sign in with the username **or** the email
@@ -118,6 +126,12 @@ repo. Anyone can use it.
 - See [TESTING.md](./TESTING.md) for what still needs checking
 
 **Fixed**
+- **Security:** any signed-in user could list another user's folder (names,
+  sizes, dates) with `../<id>` in the path, and create empty folders there. File
+  contents were not reachable this way
+- Sharing or zipping your whole storage included the trash
+- The welcome tour no longer covers the policy dialog at the first sign-in
+- The "Protected" checkbox is gone: it never did anything
 - Changing the password could sign out the device you used and keep another
   one signed in; now it always keeps yours
 - A verification email that couldn't be sent was reported as sent

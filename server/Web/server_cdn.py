@@ -11,7 +11,7 @@
 #   _release_chunk_lock(token)     — release after assembly or purge
 #   _assembly_progress_{set,get,clear}(token, ...) — in-process progress tracker
 #   checksum_{get,put,is_fresh,rename,copy}(...)    — stored CRC-32 / SHA-256
-#   catbox_{record_upload,owner,forget,user_bytes,expired_anonymous}(...)
+#   catbox_{record_upload,owner,forget,user_bytes,user_count,expired_anonymous}(...)
 #   integrity_{open,record}(...)   — corruption found by the integrity scrub
 #
 # core/rate_limit.py
@@ -90,7 +90,7 @@
 #   create_report(...) / list_reports(status) / apply_action(id, action, note)
 #
 # core/accounts.py
-#   delete_account(user_id) / purge_deleted_accounts()
+#   delete_account / restore_account / purge_deleted_accounts / export_data …
 #
 # core/meta.py
 #   SERVER_VERSION      — string read from VERSION file
@@ -135,7 +135,7 @@ from config import CATBOX_API_ENABLED
 from config import HSTS_HEADER_VALUE as _HSTS_HEADER_VALUE
 from config import PUBLIC_BASE_URL
 from config import CONTACT_EMAIL, LOG_RETENTION_DAYS, DELETED_ACCOUNT_PURGE_DAYS
-from core.accounts import delete_account as _delete_account, purge_deleted_accounts as _purge_deleted_accounts
+from core import accounts
 from core.reports import (create_report, list_reports, count_open as _reports_count_open,
                           apply_action as _report_apply_action, prune_closed_reports,
                           REPORT_REASONS)
@@ -148,7 +148,7 @@ import mimetypes
 
 # Importing core modules
 from core.db import catbox_record_upload, catbox_owner, catbox_forget, integrity_open, integrity_record, \
-                    catbox_user_bytes, catbox_expired_anonymous
+                    catbox_user_bytes, catbox_user_count, catbox_expired_anonymous
 from core.mailer import send_plain as _send_plain
 from core.db import _db_connect, init_db, _get_chunk_lock, _release_chunk_lock, \
                     _assembly_progress_set, _assembly_progress_get, _assembly_progress_clear, \
@@ -207,6 +207,29 @@ _GZIP_MIN_SIZE     = 512                # below this the header overhead isn't w
 # on its own.
 _copy_job_cancel_flags = set()
 _copy_job_cancel_lock  = threading.Lock()
+
+
+def _delete_account(user_id: int, **kw) -> dict:
+    """Stop the user's background copies (they would write into the old
+    folder), then lock the account."""
+    with _db_connect() as conn:
+        jobs = [r[0] for r in conn.execute(
+            "SELECT id FROM copy_jobs WHERE user_id = ? AND status IN ('pending', 'running')", (user_id,))]
+    with _copy_job_cancel_lock:
+        _copy_job_cancel_flags.update(jobs)
+    return accounts.delete_account(user_id, **kw)
+
+
+def _is_trash(path: str) -> bool:
+    """Is this a user's trash folder (FluxDrop/<id>/.trash) or something in it?"""
+    rel = os.path.relpath(os.path.realpath(path), os.path.realpath(os.path.join(SERVE_ROOT, 'FluxDrop')))
+    return rel.split(os.sep)[1:2] == ['.trash'] and not rel.startswith('..')
+
+
+def _skip_trash(dirpath: str, dirs: list) -> None:
+    """Keep a user's trash out of a ZIP of their whole storage (os.walk)."""
+    if '.trash' in dirs and _is_trash(os.path.join(dirpath, '.trash')):
+        dirs.remove('.trash')
 
 class _CopyCancelled(Exception):
     """Raised internally when a copy job's cancel flag is set mid-transfer."""
@@ -847,6 +870,7 @@ def _zip_build_job(job_id: str, base_fs: str, folder_name: str, user_id) -> None
                 missing.append(rel + '/ (folder unreadable — skipped)')
 
             for dirpath, _dirs, filenames in os.walk(base_fs, onerror=_on_walk_error):
+                _skip_trash(dirpath, _dirs)
                 if _should_stop():
                     _upd(status='stopped')
                     return
@@ -1348,7 +1372,7 @@ class AuthHandler(SimpleHTTPRequestHandler):
     catbox_api_path = '/user/api.php'
     auth_api_pattern = re.compile(
         r'^/auth/(register|login|logout|verify|verify_cancel|config|forgot|reset|reset_check|'
-        r'email|email_check|google/(?:start|callback|finish|link|signup))$')
+        r'email|email_check|delete|delete_check|recover|recover_check|recover_send|google/(?:start|callback|finish|link|signup))$')
     zip_pattern          = re.compile(r'^/api/(v[1-3])/zip(/.*)?$')
     zip_meta_pattern     = re.compile(r'^/api/(v[1-3])/zip_meta(/.*)?$')
     zip_status_pattern   = re.compile(r'^/api/(v[1-3])/zip_status/([0-9a-f\-]{36})$')
@@ -1424,6 +1448,8 @@ class AuthHandler(SimpleHTTPRequestHandler):
         user_id = self._check_token_auth()
         if not user_id:
             return self._send_response(401, json.dumps({"error": "Unauthorized"}))
+        if self._policy_denied(user_id):
+            return
 
         # --- Parse parameters from query string or a leading JSON preamble ---
         parsed_qs = parse_qs(urlparse(self.path).query)
@@ -1922,7 +1948,8 @@ class AuthHandler(SimpleHTTPRequestHandler):
         with _db_connect() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "SELECT user_id FROM sessions WHERE session_token = ? AND expires_at > CURRENT_TIMESTAMP",
+                "SELECT user_id FROM sessions JOIN users ON users.id = user_id "
+                "WHERE session_token = ? AND expires_at > CURRENT_TIMESTAMP AND deleted_at IS NULL",
                 (_hash_session_token(token),)    # ← P1: compare hash, not raw
             )
             result = cursor.fetchone()
@@ -1946,7 +1973,7 @@ class AuthHandler(SimpleHTTPRequestHandler):
             row = conn.execute(
                 '''SELECT u.id, u.is_admin FROM sessions s
                    JOIN users u ON u.id = s.user_id
-                   WHERE s.session_token = ? AND s.expires_at > CURRENT_TIMESTAMP''',
+                   WHERE s.session_token = ? AND s.expires_at > CURRENT_TIMESTAMP AND u.deleted_at IS NULL''',
                 (_hash_session_token(token),)   # ← P1: hash before comparing, same as _check_token_auth
             ).fetchone()
         if not row:
@@ -2063,7 +2090,7 @@ class AuthHandler(SimpleHTTPRequestHandler):
         user_count = active_sessions = active_shares = total_share_views = 0
         try:
             with _db_connect() as conn:
-                user_count        = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+                user_count        = conn.execute("SELECT COUNT(*) FROM users WHERE deleted_at IS NULL").fetchone()[0]
                 active_sessions   = conn.execute(
                     "SELECT COUNT(*) FROM sessions WHERE expires_at > CURRENT_TIMESTAMP"
                 ).fetchone()[0]
@@ -2570,6 +2597,9 @@ class AuthHandler(SimpleHTTPRequestHandler):
         # field, which was previously stored/echoed verbatim with no
         # cross-validation against total_size at all.
         total_chunks = 0 if total_size <= 0 else (math.ceil(total_size / chunk_size) or 1)
+
+        if owner_type in ('user', 'catbox') and user_id and self._policy_denied(user_id):
+            return
 
         anon_device_token: str | None = None
 
@@ -3436,7 +3466,7 @@ class AuthHandler(SimpleHTTPRequestHandler):
                 return self.handle_auth_verify(parsed_url.query)
             elif command == 'config':
                 return self._send_response(200, json.dumps({'google': google_login.enabled()}))
-            elif command in ('reset', 'email'):
+            elif command in ('reset', 'email', 'delete', 'recover'):
                 # The token is in the #fragment, so the page asks for its state itself
                 return self._send_response(200, _render_snippet('account_page.html', MODE=command), 'text/html')
             elif command == 'google/callback':
@@ -3530,7 +3560,16 @@ class AuthHandler(SimpleHTTPRequestHandler):
                 'created_at': created,
                 'can_publish': bool(adm or can_pub),
                 'has_password': bool(pw_hash), 'google_linked': bool(gsub),
+                'catbox_files': catbox_user_count(uid),
             }))
+
+        if parsed_url.path == '/api/v1/me/export':
+            user_id = self._check_token_auth()
+            if not user_id:
+                return self._send_response(401, json.dumps({'error': 'Authentication required.'}))
+            if not _rate_limit(self._client_ip(), 'export', max_hits=5):
+                return self._auth_error(429, 'rate')
+            return self._send_response(200, json.dumps(accounts.export_data(user_id), ensure_ascii=False, indent=2))
         
         if parsed_url.path == '/api/v1/policy/status':
             return self._handle_policy_status()
@@ -3545,7 +3584,7 @@ class AuthHandler(SimpleHTTPRequestHandler):
             _av_uid = int(_avatar_m.group(1))
             with _db_connect() as _av_conn:
                 _av_row = _av_conn.execute(
-                    'SELECT avatar_data, avatar_mime FROM users WHERE id = ?', (_av_uid,)
+                    'SELECT avatar_data, avatar_mime FROM users WHERE id = ? AND deleted_at IS NULL', (_av_uid,)
                 ).fetchone()
             if not _av_row or not _av_row[0]:
                 return self._send_response(404, json.dumps({'error': 'No avatar'}))
@@ -3662,11 +3701,12 @@ class AuthHandler(SimpleHTTPRequestHandler):
             if not admin: return
             with _db_connect() as conn:
                 rows = conn.execute(
-                    'SELECT id, username, nickname, email, is_admin, quota_bytes, quota_override, created_at, can_publish FROM users ORDER BY id'
+                    'SELECT id, username, nickname, email, is_admin, quota_bytes, quota_override, created_at, can_publish, deleted_at, deleted_by '
+                    'FROM users ORDER BY id'
                 ).fetchall()
             out = []
             for r in rows:
-                uid, uname, nick, email, adm, quota, qover, created, can_pub = r
+                uid, uname, nick, email, adm, quota, qover, created, can_pub, del_at, del_by = r
                 eff_quota = quota if quota else _compute_dynamic_quota()
                 # Never walk the disk here: a cold cache used to mean one full
                 # tree walk per user inside this request, which ran past the
@@ -3674,8 +3714,10 @@ class AuthHandler(SimpleHTTPRequestHandler):
                 # the panel re-polls while the background scan catches up.
                 out.append({'id': uid, 'username': uname, 'nickname': nick, 'email': email,
                             'is_admin': bool(adm), 'quota_bytes': eff_quota, 'quota_override': bool(qover),
-                            'usage_bytes': _get_user_disk_usage_nowait(uid), 'created_at': created,
-                            'can_publish': bool(can_pub)})
+                            # a deleted account's files are parked elsewhere
+                            'usage_bytes': 0 if del_at else _get_user_disk_usage_nowait(uid), 'created_at': created,
+                            'can_publish': bool(can_pub), 'deleted_by': del_by,
+                            'deleted_until': del_at + DELETED_ACCOUNT_PURGE_DAYS * 86400 if del_at else None})
             return self._send_response(200, json.dumps({'users': out}))
 
         # Beacon IP lookup (JSON API)
@@ -3797,6 +3839,11 @@ class AuthHandler(SimpleHTTPRequestHandler):
                     'reset':         self.handle_auth_reset,
                     'email_check':   self.handle_auth_email_check,
                     'email':         self.handle_auth_email_confirm,
+                    'delete_check':  self.handle_auth_delete_check,
+                    'delete':        self.handle_auth_delete,
+                    'recover_send':  self.handle_auth_recover_send,
+                    'recover_check': self.handle_auth_recover_check,
+                    'recover':       self.handle_auth_recover,
                     'google/start':  self.handle_google_start,
                     'google/finish': self.handle_google_finish,
                     'google/link':   self.handle_google_link,
@@ -3813,6 +3860,18 @@ class AuthHandler(SimpleHTTPRequestHandler):
         dt_match = self.download_token_pattern.match(parsed_url.path)
         if dt_match:
             return self.handle_mint_download_token()
+
+        if parsed_url.path == '/api/v1/me/delete':
+            return self._handle_me_delete()
+        _adm_restore = re.match(r'^/api/v1/admin/users/(\d+)/restore$', parsed_url.path)
+        if _adm_restore:
+            if not self._check_admin_auth():
+                return
+            try:
+                accounts.restore_account(int(_adm_restore.group(1)))
+            except accounts.AccountError:
+                return self._send_response(404, json.dumps({'error': 'No such deleted account'}))
+            return self._send_response(200, json.dumps({'message': 'User restored'}))
 
         # Policy acceptance
         if parsed_url.path == '/api/v1/policy/accept':
@@ -4215,16 +4274,17 @@ class AuthHandler(SimpleHTTPRequestHandler):
             target_id = int(_admin_user_del.group(1))
             if target_id == admin['id']:
                 return self._send_response(400, json.dumps({'error': 'Cannot delete your own account'}))
-            # Account rows go now; files move to FluxDrop/.deleted_accounts and
-            # are purged after DELETED_ACCOUNT_PURGE_DAYS (see core/accounts.py).
+            # Locked now, erased after DELETED_ACCOUNT_PURGE_DAYS (see core/accounts.py)
             try:
                 res = _delete_account(target_id)
-            except LookupError:
-                return self._send_response(404, json.dumps({'error': 'User not found'}))
+            except accounts.AccountError as e:
+                if str(e) == 'not_found':
+                    return self._send_response(404, json.dumps({'error': 'User not found'}))
+                return self._auth_error(409, str(e))
             except OSError as e:
-                logging.exception('Account %s: DB rows deleted but moving files failed', target_id)
+                logging.exception('Account %s: locked, but moving its files failed', target_id)
                 return self._send_response(500, json.dumps({
-                    'error': f'Account deleted, but its files could not be moved for purging: {e}'}))
+                    'error': f'Account deleted, but its files could not be moved yet (retried hourly): {e}'}))
             return self._send_response(200, json.dumps({'message': 'User deleted', **res}))
         # Trash bin: permanently delete one item or empty entire trash
         _tr_item = self.trash_item_pattern.match(parsed_url.path)
@@ -4392,6 +4452,11 @@ class AuthHandler(SimpleHTTPRequestHandler):
         'unverified':      'Confirm your email first: open the link we sent you.',
         'wrong_password':  'Current password is incorrect.',
         'password_needed': 'Enter your current password to change the email address.',
+        'deleted':         'This account is deleted. It can be recovered until it is erased.',
+        'closed':          'This account was closed by the administrator.',
+        'already_deleted': 'This account is already deleted.',
+        'last_admin':      'The only administrator account can not be deleted.',
+        'policy':          'Accept the current Terms of Service and confirm the Privacy Policy first.',
         'google_off':      'Google sign-in is not available.',
         'google_failed':   'Google sign-in failed. Please try again.',
         'google_email':    'This Google account has no verified email address.',
@@ -4586,13 +4651,133 @@ class AuthHandler(SimpleHTTPRequestHandler):
                 'SELECT password_hash FROM pending_verifications WHERE (username = ? OR LOWER(email) = LOWER(?)) '
                 'AND expires_at > CURRENT_TIMESTAMP', (login, login)).fetchone()
         if user and check_password(user[0], password):
-            return self._send_response(200, json.dumps(issue_session(user[0])))
+            return self._sign_in(user[0])
         # Signed up but never pressed the button in the email: say so, but only
         # to someone who knows the password.
         if waiting and self._pending_password_ok(password, waiting[0]):
             return self._auth_error(403, 'unverified')
         logging.info(f"Login failed for {'user_id=%s' % user[0] if user else 'unknown user'}")
         return self._send_response(401, bad)
+
+    def _sign_in(self, user_id):
+        """Answer a proven sign-in: a session, or for a deleted account what
+        the person can do about it."""
+        gone = accounts.deletion_state(user_id)
+        if not gone:
+            return self._send_response(200, json.dumps(issue_session(user_id)))
+        if gone['by'] != 'self':
+            return self._auth_error(403, 'closed')
+        return self._send_response(403, json.dumps({
+            'error': self._AUTH_ERRORS['deleted'], 'code': 'deleted', 'until': gone['until'],
+            'ticket': accounts.recovery_ticket(user_id)}))
+
+    # --- Deleting and recovering an account (core/accounts.py) ---
+
+    def _handle_me_delete(self):
+        """POST /api/v1/me/delete {password, catbox} — without a password set
+        (Google sign-in), a confirmation link is emailed instead."""
+        if not _rate_limit(self._client_ip(), 'auth'):
+            return self._auth_error(429, 'rate')
+        user_id = self._check_token_auth()
+        if not user_id:
+            return self._send_response(401, json.dumps({'error': 'Authentication required.'}))
+        try:
+            length = int(self.headers.get('Content-Length', 0))
+            data = json.loads(self.rfile.read(length)) if 0 < length <= MAX_JSON_BODY else None
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            return self._send_response(400, json.dumps({'error': 'Invalid JSON body.'}))
+        catbox, password = data.get('catbox') is True, data.get('password')
+        with _db_connect() as conn:
+            has_password = bool(conn.execute('SELECT password_hash FROM users WHERE id = ?', (user_id,)).fetchone()[0])
+        if not has_password:
+            if not recovery.mail_allowed(accounts.account_email(user_id)):
+                return self._auth_error(429, 'rate')
+            if not accounts.send_link(user_id, 'delete', catbox):
+                return self._auth_error(502, 'mail_failed')
+            return self._send_response(200, json.dumps({'email_sent': True}))
+        if (not isinstance(password, str) or not password or len(password) > recovery.MAX_PASSWORD
+                or not check_password(user_id, password)):
+            return self._auth_error(403, 'wrong_password')
+        return self._delete_own_account(user_id, catbox)
+
+    def _delete_own_account(self, user_id, catbox):
+        try:
+            res = _delete_account(user_id, by='self', catbox=catbox)
+        except accounts.AccountError as e:
+            return self._auth_error(409, str(e))
+        except OSError:
+            # Locked already; the hourly worker moves the files
+            logging.exception('Account %s: locked, but moving its files failed', user_id)
+            res = accounts.deletion_state(user_id)
+        return self._send_response(200, json.dumps({'ok': True, 'until': res['until']}))
+
+    def _account_link(self, data, kind):
+        """The link's account, or None after sending the error."""
+        if not _rate_limit(self._client_ip(), 'auth'):
+            self._auth_error(429, 'rate')
+            return None
+        found = accounts.read_link(data.get('token'), kind)
+        if not found:
+            self._auth_error(400, 'invalid')
+        return found
+
+    def handle_auth_delete_check(self, data):
+        found = self._account_link(data, 'delete')
+        if found:
+            self._send_response(200, json.dumps({'username': found['username']}))
+
+    def handle_auth_delete(self, data):
+        """POST /auth/delete {token} — the emailed link's button."""
+        found = self._account_link(data, 'delete')
+        if found:
+            self._delete_own_account(found['user_id'], found['catbox'])
+
+    def handle_auth_recover_send(self, data):
+        """POST /auth/recover_send {ticket} — after signing in, email the link."""
+        found = self._account_link({'token': data.get('ticket')}, 'ticket')
+        if not found:
+            return
+        if not recovery.mail_allowed(accounts.account_email(found['user_id'])):
+            return self._auth_error(429, 'rate')
+        if not accounts.send_link(found['user_id'], 'recover'):
+            return self._auth_error(502, 'mail_failed')
+        return self._send_response(200, json.dumps({'ok': True}))
+
+    def handle_auth_recover_check(self, data):
+        found = self._account_link(data, 'recover')
+        if found:
+            self._send_response(200, json.dumps({'username': found['username'], **_get_policy_versions()}))
+
+    def handle_auth_recover(self, data):
+        """POST /auth/recover {token, tos, pp} — tos/pp: the versions agreed to."""
+        found = self._account_link(data, 'recover')
+        if not found:
+            return
+        current = _get_policy_versions()
+        if any(data.get(k) != v for k, v in current.items()):
+            return self._auth_error(409, 'policy')
+        try:
+            accounts.restore_account(found['user_id'], accepted=current)
+        except accounts.AccountError:
+            return self._auth_error(400, 'invalid')
+        return self._send_response(200, json.dumps({'ok': True}))
+
+    def _policy_denied(self, user_id) -> bool:
+        """Uploading and sharing need the current policies accepted. Browsing,
+        downloading, exporting and deleting never do, so nobody is locked out
+        of their own data. Sends 403 and returns True when refused."""
+        current = _get_policy_versions()
+        with _db_connect() as conn:
+            accepted = set(conn.execute('SELECT policy_type, version FROM policy_acceptances WHERE user_id = ?',
+                                        (user_id,)).fetchall())
+        # '0.0.0' = versions.json is unreadable; don't stop everyone for that
+        if all(v == '0.0.0' or (k, v) in accepted for k, v in current.items()):
+            return False
+        self.close_connection = True            # the request body may be left unread
+        self._auth_error(403, 'policy')
+        return True
 
     # --- Password reset / email change (core/recovery.py) ---
 
@@ -4692,7 +4877,7 @@ class AuthHandler(SimpleHTTPRequestHandler):
             same_email = conn.execute('SELECT 1 FROM users WHERE LOWER(email) = LOWER(?)',
                                       (who['email'],)).fetchone()
         if linked:
-            return self._send_response(200, json.dumps(issue_session(linked[0])))
+            return self._sign_in(linked[0])
         # An existing account is never linked just because the email matches:
         # addresses on older accounts could be changed without confirming them.
         out = {'next': 'link' if same_email else 'signup',
@@ -4723,7 +4908,7 @@ class AuthHandler(SimpleHTTPRequestHandler):
         except sqlite3.IntegrityError:
             return self._auth_error(409, 'google_failed')
         logging.info(f"Google login linked to user_id={user[0]}")
-        return self._send_response(200, json.dumps(issue_session(user[0])))
+        return self._sign_in(user[0])
 
     def handle_google_signup(self, data):
         """POST /auth/google/signup {ticket, username, nickname} — new account.
@@ -4810,7 +4995,7 @@ class AuthHandler(SimpleHTTPRequestHandler):
         path = data.get("path")
         if not path:
             return self._send_response(400, json.dumps({"error": "Missing 'path' field."}))
-        if self._publish_denied(user_id, data):
+        if self._policy_denied(user_id) or self._publish_denied(user_id, data):
             return
 
         # Normalise and resolve path to ensure it belongs to this user
@@ -4861,7 +5046,7 @@ class AuthHandler(SimpleHTTPRequestHandler):
             data = json.loads(body)
         except Exception:
             return self._send_response(400, json.dumps({"error": "Invalid JSON body."}))
-        if self._publish_denied(user_id, data):
+        if self._policy_denied(user_id) or self._publish_denied(user_id, data):
             return
         if not _update_share(token, user_id, data):
             return self._send_response(404, json.dumps({"error": "Share not found or not owned by you."}))
@@ -4936,7 +5121,7 @@ class AuthHandler(SimpleHTTPRequestHandler):
             target_fs = base_fs
 
         # Security: stay within the shared base
-        if not _is_within(base_fs, target_fs):
+        if not _is_within(base_fs, target_fs) or _is_trash(target_fs):
             return self._send_response(403, json.dumps({"error": "Forbidden: path outside shared area."}))
 
         # --- CDN embed / inline serving ---
@@ -5278,6 +5463,8 @@ class AuthHandler(SimpleHTTPRequestHandler):
                 return rows
             for name in names:
                 entry_fs = os.path.join(directory, name)
+                if _is_trash(entry_fs):
+                    continue
                 rel_from_base = os.path.relpath(entry_fs, base_fs).replace(os.sep, "/")
                 entry_url_base = "/share/" + token + "/" + "/".join(quote(seg, safe="") for seg in rel_from_base.split("/"))
                 entry_url  = _turl(entry_url_base)
@@ -6193,6 +6380,7 @@ class AuthHandler(SimpleHTTPRequestHandler):
             missing_files.append(rel + '/ (folder unreadable — skipped)')
 
         for dirpath, _dirs, filenames in os.walk(base_fs, onerror=_on_walk_error):
+            _skip_trash(dirpath, _dirs)
             for fname in sorted(filenames):
                 if fname in ('.placeholder', '.create_marker'):
                     continue
@@ -6439,6 +6627,8 @@ class AuthHandler(SimpleHTTPRequestHandler):
             return self._send_response(404, json.dumps({'error': 'Not a directory.'}))
 
         folder_name = os.path.basename(base_fs.rstrip('/')) or 'download'
+        if os.path.dirname(base_fs) == os.path.normpath(os.path.join(SERVE_ROOT, 'FluxDrop')):
+            folder_name = 'FluxDrop'            # the whole storage, not "<user id>.zip"
         job_key     = (os.path.realpath(base_fs), str(user_id))
 
         # One job per folder and user: a second request (another tab, a
@@ -7197,8 +7387,9 @@ class AuthHandler(SimpleHTTPRequestHandler):
             else:
                 base_path = os.path.normpath(os.path.join(user_base_path_for(user_id), relative_path.lstrip('/')))
 
-        # For non-CDN requests ensure path stays under the user's FluxDrop tree.
-        if not relative_path.startswith('/cdn') and not _is_within(os.path.join(SERVE_ROOT, 'FluxDrop'), base_path):
+        # Stay inside the user's OWN folder. (This used to compare with FluxDrop/
+        # as a whole, so '../<id>' listed other users' files.)
+        if not relative_path.startswith('/cdn') and not _is_within(user_base_path_for(user_id), base_path):
             return self._send_response(400, json.dumps({"error": "Invalid path."}))
 
         # Ensure the user's FluxDrop directory exists (create on first use) to avoid 404 after login
@@ -7491,8 +7682,8 @@ class AuthHandler(SimpleHTTPRequestHandler):
             base_fs = user_base_path_for(user_id)
             target_fs_path = os.path.normpath(os.path.join(base_fs, relative_path.lstrip('/')))
 
-        # Ensure we don't escape serve root (skip check for CDN paths)
-        if not relative_path.startswith('/cdn') and not _is_within(os.path.join(SERVE_ROOT, 'FluxDrop'), target_fs_path):
+        # Stay inside the user's own folder (skip check for CDN paths)
+        if not relative_path.startswith('/cdn') and not _is_within(user_base_path_for(user_id), target_fs_path):
             return self._send_response(400, json.dumps({"error": "Invalid path."}))
 
         # Ensure user base exists
@@ -7500,6 +7691,8 @@ class AuthHandler(SimpleHTTPRequestHandler):
 
         # Handle commands
         if command == 'upload':
+            if self._policy_denied(user_id):
+                return
             # Parse multipart form
             # Werkzeug expects WSGI environ values to be strings (not ints).
             # Use the header value verbatim (or empty string) so werkzeug._plain_int
@@ -7949,6 +8142,8 @@ class AuthHandler(SimpleHTTPRequestHandler):
         logging.info(f"CatBox API request from '{auth_user_display}': reqtype='{reqtype}'")
 
         if reqtype == 'fileupload':
+            if user_id and self._policy_denied(user_id):
+                return
             return self.handle_catbox_fileupload(files, form, auth_user_display, user_id)
         elif reqtype == 'urlupload':
             return self.handle_catbox_urlupload(files, form, auth_user_display)
@@ -8275,7 +8470,7 @@ def _token_purge_worker():
         # Privacy Policy §7: deleted accounts' files after the grace period,
         # closed content reports after 1 year.
         try:
-            _purge_deleted_accounts()
+            accounts.purge_deleted_accounts()
         except Exception:
             logging.exception('TokenPurge: failed to purge deleted accounts')
         try:

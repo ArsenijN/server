@@ -141,6 +141,72 @@ try {
     await signOut('en'); await go(APP + '#google=1&state=evil&code=x');
     check('a Google answer nobody asked for is refused', /finish/.test(await msg()) && !(await js(`return localStorage.getItem('fluxdrop_token')`)));
 
+    // Not accepting the policies: the leave screen (Ukrainian, phone)
+    const POLICY = { tos: '0.0.1', pp: '0.0.2' };
+    await signOut('uk'); await size(390, 844);
+    const post = (path, body) => fetch(BASE + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    await post('/auth/register', { username: 'ivan', nickname: 'Іван', email: 'ivan@example.com', password: 'ivan-pass' });
+    await post('/auth/verify', { token: linkIn(await mail('ivan@example.com')).split('token=')[1] });
+    const signIn = async () => { await go(APP + '?auth=login'); await until(`!!document.querySelector('#fd-login-form')`);
+        await fill({ username: 'ivan', password: 'ivan-pass' }); await click('#fd-login-form button[type=submit]'); };
+    await signIn();
+    check('policy asked before the app', await until(`!!document.getElementById('pam-decline-btn')`));
+    await sleep(900);                    // the welcome tour used to appear on top
+    check('…with nothing on top, buttons on the screen', await js(`const b = document.getElementById('pam-agree-btn').getBoundingClientRect();
+        return !document.getElementById('fd-welcome-overlay') && b.left >= 0 && b.right <= innerWidth && b.bottom <= innerHeight`));
+    await shot('13-policy-uk-phone');
+    await click('#pam-decline-btn');
+    check('declining offers the ways out, still signed in', await until(`document.querySelectorAll('#fd-leave [data-leave]').length === 5`)
+        && await js(`return !!localStorage.getItem('fluxdrop_token')`));
+    check('…and fits a phone', await js(`return document.querySelector('#fd-leave > div').scrollWidth <= document.querySelector('#fd-leave > div').clientWidth`));
+    await shot('14-leave-uk-phone');
+    await js(`window._saved = null; const mk = URL.createObjectURL; URL.createObjectURL = b => { window._blob = b; return mk.call(URL, b); }; HTMLAnchorElement.prototype.click = function () { window._saved = [this.download, this.href]; }`);
+    await click('[data-leave=data]');
+    check('my data is saved as a file', /^fluxdrop-data-ivan-.*json$/.test(await until(`window._saved?.[0]`)));
+    check('…with the profile in it', await js(`return JSON.parse(await window._blob.text()).profile.email`) === 'ivan@example.com');
+    await click('[data-leave=back]');
+    check('back to the document', await until(`!!document.getElementById('pam-agree-btn') && !document.getElementById('fd-leave')`));
+    await js(`for (const [k, v] of Object.entries(${JSON.stringify(POLICY)})) await apiCall('/api/v1/policy/accept', 'POST', { [k]: v })`);
+    await js(`await apiCall('/api/v1/policy/status', 'GET')`);
+
+    // Deleting from the profile
+    await size(1280, 900); await js(`localStorage.setItem('fluxdrop_welcomed_ivan', '1')`); await go(APP);
+    await until(`!!document.getElementById('btn-refresh')`);
+    check('no "Protected" checkbox', !(await js(`return document.getElementById('upload-protected')`)));
+    await js(`openProfilePanel()`); await until(`document.getElementById('pp-email')?.value === 'ivan@example.com'`);
+    await js(`document.getElementById('pp-delete-account').scrollIntoView({ block: 'center' })`); await shot('15-profile-data-uk');
+    await click('#pp-delete-account');
+    check('delete dialog', await until(`!!document.getElementById('delacc-password')`));
+    await shot('16-delete-dialog-uk');
+    await click('#delacc-go');
+    check('asks for the password', await until(`/введіть пароль/.test(document.getElementById('delacc-msg').textContent)`));
+    await fill({ 'delacc-password': 'wrong-one' }); await click('#delacc-go');
+    check('wrong password keeps the account', await until(`/Неправильний/.test(document.getElementById('delacc-msg').textContent)`));
+    await fill({ 'delacc-password': 'ivan-pass' }); await click('#delacc-go');
+    check('deleted, signed out, date shown', await until(`!localStorage.getItem('fluxdrop_token') && /20\\d\\d/.test(document.getElementById('message-modal-content').textContent)`));
+    await shot('17-deleted-uk');
+
+    // Recovering: sign in, emailed link, both boxes
+    await signIn();
+    check('signing in offers recovery', await until(`!!document.querySelector('#fd-recover-form')`));
+    await shot('18-recover-offer-uk');
+    await click('#fd-recover-form button[type=submit]');
+    check('recovery link sent', /надіслано/.test(await msg()), await msg());
+    await go(linkIn((await mail('ivan@example.com', 3)))); await until(`!!document.getElementById('tos')`);
+    await click('#go');
+    check('both boxes are needed', await until(`/обидва/.test(document.querySelector('.err').textContent)`));
+    await click('#tos'); await click('#pp'); await shot('19-recover-page-uk'); await click('#go');
+    check('recovered', await until(`document.querySelector('h1').textContent === 'Акаунт повернуто'`));
+    await click('a.btn-main'); await until(`document.getElementById('username')?.value === 'ivan'`);
+    await fill({ password: 'ivan-pass' }); await click('#fd-login-form button[type=submit]');
+    check('straight into the app: policies are accepted already', await until(`!!document.getElementById('btn-refresh')`));
+
+    // The policies change while the app is open (here: the acceptance is taken back)
+    await js(`localStorage.setItem('fluxdrop_lang', 'en')`);
+    await post('/test/unaccept', { username: 'ivan' });
+    await js(`apiCall('/api/v1/shares', 'POST', { path: '/', is_dir: true }).catch(() => {})`);
+    check('a refused share asks for the policies', await until(`!!document.getElementById('pam-agree-btn')`));
+
     // Dark theme
     await js(`document.documentElement.dataset.theme = 'dark'`); await shot('12-login-dark');
     check('no uncaught page errors', !errors.length, errors.slice(0, 4));

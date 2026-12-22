@@ -61,7 +61,7 @@ def _compute_dynamic_quota() -> int:
         return _quota_cache['value']
     try:
         with _db_connect() as conn:
-            rows = conn.execute('SELECT id, quota_bytes, quota_override FROM users').fetchall()
+            rows = conn.execute('SELECT id, quota_bytes, quota_override FROM users WHERE deleted_at IS NULL').fetchall()
         dynamic_ids   = [uid for uid, _q, ovr in rows if not ovr]
         pinned        = [(uid, q) for uid, q, ovr in rows if ovr and q]
         dynamic_usage = sum(_cached_user_usage(uid) for uid in dynamic_ids)

@@ -110,7 +110,8 @@ GOOGLE_CLIENT_SECRET = os.getenv('GOOGLE_CLIENT_SECRET', '')
 # How many days of server logs to keep (daily rotation at midnight). The
 # Privacy Policy promises 90 — change both together.
 LOG_RETENTION_DAYS = int(os.getenv('LOG_RETENTION_DAYS', '90'))
-# Grace period before a deleted account's files are removed from disk.
+# How long a deleted account can still be restored; then rows and files are erased.
+# The policies promise 30 days — change both together.
 DELETED_ACCOUNT_PURGE_DAYS = int(os.getenv('DELETED_ACCOUNT_PURGE_DAYS', '30'))
 
 # Chunks

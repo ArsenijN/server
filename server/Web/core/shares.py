@@ -46,7 +46,9 @@ def _get_share_raw(token: str) -> dict | None:
     with _db_connect() as conn:
         conn.row_factory = sqlite3.Row
         cur = conn.cursor()
-        cur.execute("SELECT * FROM shared_links WHERE token = ?", (token,))
+        # A deleted account's links act as if they never existed
+        cur.execute("SELECT * FROM shared_links WHERE token = ? AND NOT EXISTS (SELECT 1 FROM users "
+                    "WHERE users.id = owner_id AND deleted_at IS NOT NULL)", (token,))
         r = cur.fetchone()
         return dict(r) if r else None
 

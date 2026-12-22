@@ -90,13 +90,13 @@ Search for these banners / names:
 | `mailer.py` | SMTP |
 | `notifications.py` | upload webhooks / emails |
 | `reports.py` | content reports |
-| `accounts.py` | account deletion + delayed purge |
+| `accounts.py` | deleting, recovering, exporting and purging accounts |
 | `status.py`, `net_monitor.py` | status page, uptime snapshots, network outages |
 | `rate_limit.py`, `meta.py` | throttling; version + start time |
 
 ### Database tables
 
-`users`, `sessions`, `pending_verifications`, `password_resets`, `email_changes`, `policy_acceptances` ·
+`users`, `sessions`, `pending_verifications`, `password_resets`, `email_changes`, `account_links`, `policy_acceptances` ·
 `upload_sessions` · `shared_links`, `share_access_log` · `trash_items` ·
 `download_tokens`, `protected_files` · `file_checksums`, `checksum_jobs`,
 `file_integrity_issues` · `copy_jobs` · `catbox_uploads`, `cdn_uploads` ·

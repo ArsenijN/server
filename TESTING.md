@@ -36,10 +36,14 @@ Needs `./build.sh`, sync and a backend restart.
   normal restart (only silences over ~11 minutes count)
 
 ## Accounts (after the next deploy; needs a real inbox)
-`tests/local/auth_flow.py` (server) and `tests/local/ui_auth.mjs` (Firefox)
-cover the logic with captured emails and a fake Google.
+`tests/local/auth_flow.py`, `account_flow.py` (server) and `ui_auth.mjs`
+(Firefox) cover the logic with captured emails and a fake Google. They can run at
+the same time (`python3 account_flow.py 8898`: each needs its own port).
 - [ ] Reset, sign-up and email-change emails arrive and look right in Gmail,
   in both languages
+- [ ] Delete `testprofile` in the profile: the emails arrive, a share link of it
+  is dead, its folder is in `FluxDrop/.deleted_accounts/`. Then sign in, open the
+  emailed link and get it back
 - [ ] "Continue with Google" with the real client, once `google.env` is there
 
 ## Needs server access (SSH / logs)

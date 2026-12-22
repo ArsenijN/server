@@ -791,7 +791,7 @@ def _build_status_page() -> str:
     db_status = 'ok'; db_ind = 'ok'
     try:
         with _db_connect() as conn:
-            user_count       = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+            user_count       = conn.execute("SELECT COUNT(*) FROM users WHERE deleted_at IS NULL").fetchone()[0]
             active_sessions  = conn.execute(
                 "SELECT COUNT(*) FROM sessions WHERE expires_at > CURRENT_TIMESTAMP"
             ).fetchone()[0]

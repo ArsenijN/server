@@ -202,7 +202,9 @@ def _trash_purge_expired() -> int:
         with _db_connect() as conn:
             rows = conn.execute(
                 "SELECT id, trash_path, is_dir, user_id, original_path FROM trash_items"
-                " WHERE (deleted_at + retention_days * 86400) <= ?",
+                " WHERE (deleted_at + retention_days * 86400) <= ?"
+                # A deleted account's trash is parked elsewhere (core/accounts.py)
+                " AND user_id NOT IN (SELECT id FROM users WHERE users.deleted_at IS NOT NULL)",
                 (now,)
             ).fetchall()
             for tid, tpath, is_d, uid, orig in rows:

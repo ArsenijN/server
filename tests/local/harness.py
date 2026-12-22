@@ -20,6 +20,7 @@ os.environ.update(
     SECRETS_DIR=f'{TMP}/secrets', DB_FILE=f'{TMP}/test.db', SERVE_ROOT=f'{TMP}/serve',
     SERVE_DIRECTORY=f'{TMP}/site', CDN_UPLOAD_DIR=f'{TMP}/cdn', UPLOAD_TMP_DIR=f'{TMP}/chunks',
     LOG_FILE_CDN=f'{TMP}/cdn.log', LOG_FILE_HTTP=f'{TMP}/http.log', LOG_FILE_HTTPS=f'{TMP}/https.log',
+    QUOTA_RESERVE_GB='0', QUOTA_RESERVE_PCT='0',      # this PC's free space must not matter
     PUBLIC_BASE_URL=BASE, SMTP_SERVER='invalid.test', SMTP_SENDER_EMAIL='noreply@invalid.test',
     SMTP_SENDER_PASSWORD='x', GOOGLE_CLIENT_ID='test-client', GOOGLE_CLIENT_SECRET='test-secret',
     POLICY_VERSIONS_FILE=f'{SITE}/fluxdrop_pp/policies/versions.json')
@@ -82,6 +83,13 @@ class Handler(server_cdn.AuthHandler):
         return super().do_GET()
 
     def do_POST(self):
+        if self.path == '/test/unaccept':       # as if new policy versions were published
+            name = json.loads(self.rfile.read(int(self.headers['Content-Length'])))['username']
+            with server_cdn._db_connect() as c:
+                c.execute("UPDATE policy_acceptances SET version = 'old-' || version "
+                          'WHERE user_id = (SELECT id FROM users WHERE username = ?)', (name,))
+                c.commit()
+            return self._send_response(200, '{}')
         if self.path == '/fake-token':
             f = dict(urllib.parse.parse_qsl(self.rfile.read(int(self.headers['Content-Length'])).decode()))
             q = _nonces.pop(f.get('code'), None)

@@ -83,6 +83,16 @@ def init_db():
                 expires_at TIMESTAMP NOT NULL
             )
         ''')
+        # Links for deleting / recovering an account (core/accounts.py)
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS account_links (
+                token_hash TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL,
+                catbox INTEGER NOT NULL DEFAULT 0,
+                expires_at TIMESTAMP NOT NULL
+            )
+        ''')
         # Sessions table for token-based auth
         cursor.execute('''
             CREATE TABLE IF NOT EXISTS sessions (
@@ -481,6 +491,11 @@ def init_db():
         _add_column_if_missing('users', 'google_sub', 'TEXT DEFAULT NULL')
         conn.execute('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_google_sub '
                      'ON users (google_sub) WHERE google_sub IS NOT NULL')
+        # Set while a deleted account waits to be purged (core/accounts.py);
+        # deleted_by: 'self' | 'admin'
+        _add_column_if_missing('users', 'deleted_at', 'INTEGER DEFAULT NULL')
+        _add_column_if_missing('users', 'deleted_by', 'TEXT DEFAULT NULL')
+        _add_column_if_missing('users', 'deleted_catbox', 'INTEGER NOT NULL DEFAULT 0')
         _add_column_if_missing('beacon_read_tokens', 'last_used', 'REAL DEFAULT NULL')
         _add_column_if_missing('upload_sessions', 'strategy',
                                "TEXT NOT NULL DEFAULT 'buffer'")
@@ -1000,6 +1015,11 @@ def catbox_user_bytes(user_id) -> int:
         row = conn.execute('SELECT COALESCE(SUM(size_bytes), 0) FROM catbox_uploads WHERE user_id = ?',
                            (int(user_id),)).fetchone()
     return int(row[0] or 0)
+
+
+def catbox_user_count(user_id) -> int:
+    with _db_connect() as conn:
+        return conn.execute('SELECT COUNT(*) FROM catbox_uploads WHERE user_id = ?', (int(user_id),)).fetchone()[0]
 
 
 def catbox_expired_anonymous(days: int) -> list:

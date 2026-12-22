@@ -18,6 +18,11 @@ h1{margin:0 0 8px;font-size:22px}
 .btn:disabled{opacity:.65;cursor:default}
 .btn-main{background:#3b82f6;color:white}
 .btn-main:hover:not(:disabled){background:#2563eb}
+.btn-danger{background:#dc2626;color:white}
+.btn-danger:hover:not(:disabled){background:#b91c1c}
+.check{display:flex;gap:9px;align-items:flex-start;font-weight:400;font-size:14px;line-height:1.45;cursor:pointer}
+.check input{display:inline;width:auto;margin:3px 0 0;flex-shrink:0}
+.check a{color:#2563eb}
 .btn-small{padding:5px 12px;font-size:12px;border-radius:7px;background:#fee2e2;color:#b91c1c;margin-top:8px}
 .who{background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px 16px;margin:24px 0 16px;text-align:left}
 .who strong{color:#1e293b;word-break:break-all}
@@ -47,7 +52,7 @@ input{display:block;width:100%;margin-top:5px;padding:11px 12px;border:1px solid
 </div>
 <script>
 (function () {
-  const MODE = '{MODE}';            // reset | email
+  const MODE = '{MODE}';            // reset | email | delete | recover
   // The token is in the #fragment so it never reaches a server log; take it
   // out of the address bar too.
   const TOKEN = location.hash.slice(1);
@@ -63,6 +68,19 @@ input{display:block;width:100%;margin-top:5px;padding:11px 12px;border:1px solid
       email_title: 'Confirm your new email', email_lead: 'Your account will use {who}',
       email_btn: 'Confirm this address',
       email_ok: 'Email changed', email_ok_body: 'Your account now uses the new address.',
+      delete_title: 'Delete your account?', delete_lead: 'You are deleting the account {who}',
+      delete_btn: 'Delete my account',
+      delete_note: 'You are signed out everywhere and your files and share links stop being available right away. You can get the account back for 30 days; then it is erased for good.',
+      delete_ok: 'Account deleted', delete_ok_body: 'You can get it back until {date}: sign in as usual and follow the steps.',
+      recover_title: 'Get your account back', recover_lead: 'Your account {who} and its files will work again.',
+      recover_btn: 'Recover my account',
+      recover_tos: 'I agree to the {link}', recover_pp: 'I have read the {link}',
+      tos: 'Terms of Service', pp: 'Privacy Policy',
+      recover_ok: 'Your account is back', recover_ok_body: 'Sign in as usual. Your files and share links work again.',
+      tick_both: 'Tick both boxes to continue.', policy: 'The documents have just changed. Please review them again.',
+      last_admin: 'This is the only administrator account. Make someone else an administrator first.',
+      invalid_delete: 'Links work for 1 hour. You can ask for a new one in your profile.',
+      invalid_recover: 'Links work for 1 hour. Sign in to the deleted account again to get a new one.',
       open_app: 'Open FluxDrop', ask_again: 'Request a new link',
       invalid_title: 'This link is invalid or has expired',
       invalid_reset: 'Links work for 1 hour and only once. You can request a new one.',
@@ -81,6 +99,19 @@ input{display:block;width:100%;margin-top:5px;padding:11px 12px;border:1px solid
       email_title: 'Підтвердьте нову пошту', email_lead: 'Ваш акаунт використовуватиме {who}',
       email_btn: 'Підтвердити адресу',
       email_ok: 'Пошту змінено', email_ok_body: 'Ваш акаунт тепер використовує нову адресу.',
+      delete_title: 'Видалити акаунт?', delete_lead: 'Ви видаляєте акаунт {who}',
+      delete_btn: 'Видалити мій акаунт',
+      delete_note: 'Ви вийдете на всіх пристроях, а файли та спільні посилання одразу стануть недоступними. Акаунт можна повернути протягом 30 днів, потім його буде стерто назавжди.',
+      delete_ok: 'Акаунт видалено', delete_ok_body: 'Його можна повернути до {date}: увійдіть як завжди й виконайте кроки.',
+      recover_title: 'Поверніть свій акаунт', recover_lead: 'Акаунт {who} і його файли знову працюватимуть.',
+      recover_btn: 'Повернути акаунт',
+      recover_tos: 'Я погоджуюся з {link}', recover_pp: 'Я прочитав(-ла) {link}',
+      tos: 'Умовами надання послуг', pp: 'Політику конфіденційності',
+      recover_ok: 'Акаунт повернуто', recover_ok_body: 'Увійдіть як завжди. Файли та спільні посилання знову працюють.',
+      tick_both: 'Щоб продовжити, позначте обидва пункти.', policy: 'Документи щойно змінилися. Перегляньте їх ще раз.',
+      last_admin: 'Це єдиний акаунт адміністратора. Спершу призначте адміністратором когось іншого.',
+      invalid_delete: 'Посилання діє 1 годину. Нове можна отримати у своєму профілі.',
+      invalid_recover: 'Посилання діє 1 годину. Щоб отримати нове, увійдіть у видалений акаунт ще раз.',
       open_app: 'Відкрити FluxDrop', ask_again: 'Отримати нове посилання',
       invalid_title: 'Посилання недійсне або прострочене',
       invalid_reset: 'Посилання діє 1 годину й лише один раз. Ви можете отримати нове.',
@@ -97,8 +128,10 @@ input{display:block;width:100%;margin-top:5px;padding:11px 12px;border:1px solid
   if (!T[lang]) lang = 'en';
   const tr = k => T[lang][k] || k;
   const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const day = unix => new Date(unix * 1000).toLocaleDateString(lang, { year: 'numeric', month: 'long', day: 'numeric' });
   let state = 'loading', who = '', errKey = '', busy = false;
-  let pw = '', pw2 = '';                    // kept across a language switch
+  let pw = '', pw2 = '', ticked = {};       // kept across a language switch
+  let until = 0, versions = {};
 
   function render() {
     document.documentElement.lang = lang;
@@ -112,17 +145,20 @@ input{display:block;width:100%;margin-top:5px;padding:11px 12px;border:1px solid
       v.innerHTML = `<p class="lead">${esc(tr('loading'))}</p>${err}`;
     } else if (state === 'ready') {
       title = tr(MODE + '_title');
-      v.innerHTML = `<div class="icon">${MODE === 'reset' ? '🔑' : '✉️'}</div>
+      v.innerHTML = `<div class="icon">${{ reset: '🔑', email: '✉️', delete: '🗑️', recover: '♻️' }[MODE]}</div>
         <h1>${esc(title)}</h1><p class="lead">${lead()}</p>
-        <form id="f">${MODE === 'reset' ? `
+        <form id="f" novalidate>${MODE === 'reset' ? `
           <input type="text" autocomplete="username" value="${esc(who)}" hidden>
           <label>${esc(tr('new_pw'))}<input id="p1" type="password" autocomplete="new-password" minlength="8" maxlength="1024" required></label>
           <label>${esc(tr('repeat_pw'))}<input id="p2" type="password" autocomplete="new-password" required></label>
           <label class="show"><input id="show" type="checkbox">${esc(tr('show'))}</label>` : ''}
-          <button class="btn btn-main" id="go"${busy ? ' disabled' : ''}>${busy ? '<span class="spin"></span>' : ''}${esc(tr(MODE + '_btn'))}</button>
+          ${MODE === 'recover' ? ['tos', 'pp'].map(k => `<label class="check"><input id="${k}" type="checkbox"${ticked[k] ? ' checked' : ''}>
+            <span>${esc(tr('recover_' + k)).replace('{link}', () => `<a href="${APP_HOME}?policy=${k}" target="_blank" rel="noopener">${esc(tr(k))}</a>`)}</span></label>`).join('') : ''}
+          <button class="btn ${MODE === 'delete' ? 'btn-danger' : 'btn-main'}" id="go"${busy ? ' disabled' : ''}>${busy ? '<span class="spin"></span>' : ''}${esc(tr(MODE + '_btn'))}</button>
         </form>${err}
-        ${MODE === 'reset' ? `<p class="muted" style="margin-top:16px">${esc(tr('reset_note'))}</p>` : ''}`;
+        ${T.en[MODE + '_note'] ? `<p class="muted" style="margin-top:16px">${esc(tr(MODE + '_note'))}</p>` : ''}`;
       document.getElementById('f').onsubmit = submit;
+      for (const k of ['tos', 'pp']) { const c = document.getElementById(k); if (c) c.onchange = () => { ticked[k] = c.checked; errKey = ''; document.querySelector('.err').style.display = 'none'; }; }
       if (MODE === 'reset') {
         const a = document.getElementById('p1'), b = document.getElementById('p2');
         a.value = pw; b.value = pw2;
@@ -133,9 +169,9 @@ input{display:block;width:100%;margin-top:5px;padding:11px 12px;border:1px solid
       const ok = state === 'done';
       title = tr(ok ? MODE + '_ok' : 'invalid_title');
       const again = !ok && MODE === 'reset';
-      const q = ok && MODE === 'reset' ? '?auth=login' : again ? '?auth=forgot' : '';
+      const q = (ok && (MODE === 'reset' || MODE === 'recover')) || (!ok && MODE === 'recover') ? '?auth=login' : again ? '?auth=forgot' : '';
       v.innerHTML = `<div class="icon">${ok ? '✅' : '⌛'}</div><h1>${esc(title)}</h1>
-        <p class="lead">${esc(tr(ok ? MODE + '_ok_body' : 'invalid_' + MODE))}</p>${err}
+        <p class="lead">${esc(tr(ok ? MODE + '_ok_body' : 'invalid_' + MODE).replace('{date}', () => day(until)))}</p>${err}
         <a class="btn btn-main" href="${APP_HOME}${q}">${esc(tr(again ? 'ask_again' : 'open_app'))}</a>`;
     }
     document.title = 'FluxDrop' + (title ? ' — ' + title : '');
@@ -154,18 +190,22 @@ input{display:block;width:100%;margin-top:5px;padding:11px 12px;border:1px solid
   async function submit(e) {
     e.preventDefault();
     if (busy) return;
+    if (MODE === 'recover' && !(ticked.tos && ticked.pp)) { errKey = 'tick_both'; return render(); }
     if (MODE === 'reset' && pw !== pw2) { errKey = 'mismatch'; return render(); }
     busy = true; errKey = ''; render();
     try {
-      const res = await post('/auth/' + MODE, MODE === 'reset' ? { token: TOKEN, password: pw } : { token: TOKEN });
+      const res = await post('/auth/' + MODE, MODE === 'reset' ? { token: TOKEN, password: pw } : { token: TOKEN, ...versions });
       if (res.ok) {
-        state = 'done'; pw = pw2 = '';
-        if (MODE === 'reset') try {
+        state = 'done'; pw = pw2 = ''; until = res.data.until || 0;
+        if (MODE !== 'email') try {
           // Every session just ended; drop this browser's so the app asks to sign in
           localStorage.removeItem('fluxdrop_token');
-          sessionStorage.setItem('fd_login_hint', who);
+          if (MODE !== 'delete') sessionStorage.setItem('fd_login_hint', who);
         } catch (e) {}
-      } else fail(res);
+      } else {
+        fail(res);
+        if (res.code === 'policy') { ticked = {}; await check(); }
+      }
     } catch (e) { errKey = 'failed'; }
     busy = false; render();
   }
@@ -176,14 +216,16 @@ input{display:block;width:100%;margin-top:5px;padding:11px 12px;border:1px solid
     render();
   }));
   render();
-  (async () => {
+  async function check() {
     try {
       const res = TOKEN ? await post('/auth/' + MODE + '_check', { token: TOKEN }) : { code: 'invalid' };
-      if (res.ok) { state = 'ready'; who = res.data.username || res.data.email; }
-      else fail(res);
+      if (res.ok) {
+        state = 'ready'; who = res.data.username || res.data.email;
+        if (MODE === 'recover') versions = { tos: res.data.tos, pp: res.data.pp };
+      } else fail(res);
     } catch (e) { errKey = 'failed'; }
-    render();
-  })();
+  }
+  check().then(render);
 })();
 </script>
 </body></html>

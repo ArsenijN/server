@@ -326,9 +326,11 @@ language change
   `server/Web/secrets_samples/google.env.sample`. The button stays hidden
   until then. An existing account is linked after entering its password once,
   not by email alone
-- [ ] "Protected" upload checkbox: the welcome tour says such files don't show
-in share listings, but no share code checks the flag — make it work or
-remove the checkbox and the card
+- [ ] Exclude items from a shared folder ("share this folder except …"). The old
+"Protected" checkbox promised this and did nothing, so it's gone. An excluded
+item must also be missing from the folder's ZIP, previews, folder sizes and
+direct links, not only from the listing. (`protected_files` and its check stay:
+the CatBox API can still set the flag)
 - [ ] Dynamic page building (footer and header are shared, the body is
 different, if it's blogs - text of the blogs are changing, etc.)
 - [ ] Divide snippets to dedicated HTML, JS and CSS (no inline scripts/styles)

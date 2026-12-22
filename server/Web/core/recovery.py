@@ -73,6 +73,10 @@ def request_reset(email: str) -> None:
             user = find_user_by_email(conn, email)
             if not user or not mail_allowed(email):
                 return
+            # An owner may reset the password to recover a deleted account;
+            # an account deleted by an admin stays closed
+            if conn.execute("SELECT 1 FROM users WHERE id = ? AND deleted_by = 'admin'", (user[0],)).fetchone():
+                return
             uid, username, address, lang = user
             raw = secrets.token_urlsafe(32)
             conn.execute('INSERT INTO password_resets (token_hash, user_id, expires_at) VALUES (?,?,?)',

@@ -745,6 +745,7 @@ async function apiCall(endpoint, method = 'GET', body = null, requiresAuth = tru
             const err = new Error(responseData.error || `HTTP error! status: ${response.status}`);
             err.code = responseData.code;   // stable id for translated messages
             err.data = responseData;        // extra fields (e.g. restore's "suggested" name)
+            if (err.code === 'policy' && requiresAuth) { err.message = t('auth_err_policy'); _onPolicyNeeded(); }
             throw err;
         }
         return responseData;
@@ -1245,6 +1246,142 @@ async function checkAndShowPolicies(onAllAccepted) {
     showNext();
 }
 
+// The server refused an upload or a share because the policies changed while
+// the app was open: ask now, on top of the file browser.
+let _policyAsking = false;
+function _onPolicyNeeded() {
+    if (_policyAsking) return;
+    _policyAsking = true;
+    checkAndShowPolicies(() => { _policyAsking = false; showToast(t('policy_accepted_retry')); });
+}
+
+// What someone who doesn't accept the policies can still do. The server blocks
+// only uploading and sharing for them (_policy_denied in server_cdn.py).
+function _showLeaveScreen(goBack, preview = false) {
+    const overlay = document.createElement('div');
+    overlay.id = 'fd-leave';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-labelledby', 'fd-leave-title');
+    // Below the download tray (900): the ZIP's progress shows there
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:890;background:rgba(15,23,42,.75);display:flex;' +
+        'align-items:center;justify-content:center;padding:1rem;overflow-y:auto;animation:fd-fade-in .18s ease';
+    const row = (id, icon, danger) => `<button type="button" data-leave="${id}"
+        style="display:flex;gap:.8rem;align-items:flex-start;width:100%;text-align:left;padding:.8rem .9rem;
+               border:1px solid ${danger ? '#fca5a5' : 'var(--fd-border,#e2e8f0)'};border-radius:.75rem;cursor:pointer;
+               background:var(--fd-surface,#fff);font-family:inherit">
+        <span aria-hidden="true" style="font-size:1.25rem;line-height:1.3">${icon}</span>
+        <span><strong style="display:block;font-size:.93rem;color:${danger ? '#dc2626' : 'var(--fd-text,#1e293b)'}">${escapeHtml(t('leave_' + id))}</strong>
+        <span style="font-size:.82rem;line-height:1.45;color:#64748b">${escapeHtml(t('leave_' + id + '_hint'))}</span></span></button>`;
+    overlay.innerHTML = `
+        <div class="fd-modal-panel-in" style="background:var(--fd-surface,#fff);border-radius:1.1rem;width:100%;max-width:460px;
+                    margin:auto;padding:1.4rem 1.4rem 1.2rem;box-shadow:0 24px 64px rgba(0,0,0,.3)">
+            <h2 id="fd-leave-title" style="font-size:1.15rem;font-weight:700;margin:0 0 .4rem;color:var(--fd-text,#1e293b)">${escapeHtml(t('leave_title'))}</h2>
+            <p style="font-size:.88rem;line-height:1.55;color:#64748b;margin:0 0 1rem">${escapeHtml(t('leave_lead'))}</p>
+            <div style="display:grid;gap:.6rem">
+                ${row('files', '📦')}${row('data', '📄')}${row('delete', '🗑', true)}
+            </div>
+            <div style="display:flex;gap:.6rem;margin-top:1.1rem;flex-wrap:wrap">
+                <button type="button" data-leave="back" class="btn" style="flex:1 1 auto">${escapeHtml(t('leave_back'))}</button>
+                <button type="button" data-leave="logout" class="btn" style="flex:1 1 auto;background:#64748b">${escapeHtml(t('leave_logout'))}</button>
+            </div>
+        </div>`;
+    document.body.appendChild(overlay);
+    const actions = {
+        files:  () => downloadFolderZip('/'),
+        data:   e => _downloadMyData(e.currentTarget),
+        delete: () => _showDeleteAccountDialog(),
+        logout: () => { overlay.remove(); handleLogout(); },
+    };
+    overlay.querySelectorAll('[data-leave]').forEach(b => b.addEventListener('click', e => {
+        if (b.dataset.leave === 'back') { overlay.remove(); goBack(); return; }
+        if (preview) { showToast('Preview: nothing done'); return; }
+        actions[b.dataset.leave](e);
+    }));
+    overlay.querySelector('[data-leave="back"]').focus();
+}
+
+// GET /api/v1/me/export saved as a file
+async function _downloadMyData(btn) {
+    if (btn) btn.disabled = true;
+    try {
+        const data = await apiCall('/api/v1/me/export', 'GET');
+        const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `fluxdrop-data-${data.profile.username}-${data.exported_at.slice(0, 10)}.json`;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+    } catch (err) {
+        if (err.message !== 'SESSION_EXPIRED') showMessage(t('msg_error'), _authErrorText(err));
+    }
+    if (btn) btn.disabled = false;
+}
+
+const _fmtDay = unix => new Date(unix * 1000).toLocaleDateString(window.FDi18n?.lang || undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+
+// Confirm with the password; accounts without one (Google) get an emailed link
+async function _showDeleteAccountDialog() {
+    let me;
+    try { me = await apiCall('/api/v1/me', 'GET'); }
+    catch (err) {
+        if (err.message !== 'SESSION_EXPIRED') showMessage(t('msg_error'), _authErrorText(err));
+        return;
+    }
+    const overlay = document.createElement('div');
+    overlay.className = 'modal-overlay';
+    overlay.id = 'fd-delacc';
+    overlay.innerHTML = `
+        <form class="modal-content" role="dialog" aria-modal="true" aria-labelledby="fd-delacc-title" novalidate style="max-width:430px">
+            <h3 id="fd-delacc-title" style="font-size:1.15rem;font-weight:700;margin:0 0 .6rem;color:var(--fd-text,#1e293b)">${escapeHtml(t('delacc_title', { name: me.username }))}</h3>
+            <ul style="margin:0 0 1rem;padding-left:1.15rem;list-style:disc;font-size:.87rem;line-height:1.55;color:#64748b">
+                <li>${escapeHtml(t('delacc_now'))}</li><li>${escapeHtml(t('delacc_window'))}</li><li>${escapeHtml(t('delacc_after'))}</li>
+            </ul>
+            ${me.catbox_files ? `<label style="display:flex;gap:.5rem;align-items:flex-start;font-size:.87rem;line-height:1.45;margin-bottom:1rem;color:var(--fd-text,#374151)">
+                <input type="checkbox" id="delacc-catbox" checked style="margin-top:.2rem">
+                <span>${escapeHtml(t('delacc_catbox', { n: me.catbox_files }))}</span></label>` : ''}
+            ${me.has_password
+                ? _authField('delacc-password', t('password'), 'password', 'current-password')
+                : `<p style="font-size:.87rem;line-height:1.5;color:#64748b;margin:0">${escapeHtml(t('delacc_by_email', { email: me.email }))}</p>`}
+            <div id="delacc-msg" role="alert" style="display:none;margin-top:.8rem;font-size:.85rem;line-height:1.45;padding:.6rem .75rem;border-radius:.6rem"></div>
+            <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:1.1rem;flex-wrap:wrap">
+                <button type="button" id="delacc-cancel" class="btn" style="background:#6b7280">${escapeHtml(t('cancel'))}</button>
+                <button type="submit" id="delacc-go" class="btn" style="background:#dc2626">${escapeHtml(t(me.has_password ? 'delacc_btn' : 'delacc_btn_email'))}</button>
+            </div>
+        </form>`;
+    document.body.appendChild(overlay);
+    _fdRaiseOverlay(overlay);
+    const $ = id => overlay.querySelector('#' + id);
+    const say = (text, ok) => Object.assign($('delacc-msg'), { textContent: text }).style.cssText +=
+        `;display:block;background:${ok ? '#f0fdf4' : '#fef2f2'};color:${ok ? '#15803d' : '#b91c1c'}`;
+    const close = () => window.fdCloseOverlay(overlay);
+    $('delacc-cancel').addEventListener('click', close);
+    overlay.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } });
+    overlay.querySelectorAll('[data-show-pw]').forEach(b => b.addEventListener('click', () => {
+        const i = $(b.dataset.showPw), hidden = i.type === 'password';
+        i.type = hidden ? 'text' : 'password';
+        b.textContent = t(hidden ? 'auth_hide_pw' : 'auth_show_pw');
+    }));
+    ($('delacc-password') || $('delacc-cancel')).focus();
+    overlay.querySelector('form').addEventListener('submit', async e => {
+        e.preventDefault();
+        const password = $('delacc-password')?.value;
+        if (me.has_password && !password) { say(t('delacc_need_password')); $('delacc-password').focus(); return; }
+        $('delacc-go').disabled = true;
+        try {
+            const d = await apiCall('/api/v1/me/delete', 'POST', { password, catbox: !!$('delacc-catbox')?.checked });
+            if (d.email_sent) { say(t('delacc_email_sent', { email: me.email }), true); return; }
+            document.querySelectorAll('#fd-delacc,#fd-leave,#profile-panel-overlay').forEach(o => o.remove());
+            _forgetSession();
+            showMessage(t('delacc_done_title'), t('delacc_done', { date: _fmtDay(d.until) }));
+        } catch (err) {
+            if (err.message === 'SESSION_EXPIRED') { close(); return; }
+            say(_authErrorText(err));
+            $('delacc-go').disabled = false;
+        }
+    });
+}
+
 // Like showPolicyModal but forces the user to scroll to the bottom and click "I agree".
 // version here is the server-required version string (from policy/status).
 async function _showPolicyAgreementModal(type, version, onAccepted, opts = {}) {
@@ -1285,7 +1422,7 @@ async function _showPolicyAgreementModal(type, version, onAccepted, opts = {}) {
                         ${_langSelectorHtml(availableLangs, languages, lang, 'pam-lang')}
                     </h2>
                     <p style="font-size:.85rem;color:#3730a3;margin:0">
-                        ${t('policy_version_note', { version })}
+                        ${t('policy_version_note_' + type, { version })}
                     </p>
                 </div>
             </div>
@@ -1299,15 +1436,15 @@ async function _showPolicyAgreementModal(type, version, onAccepted, opts = {}) {
                 </div>
             </div>
             <div style="padding:1rem 1.5rem;border-top:1px solid #e2e8f0;
-                        display:flex;align-items:center;justify-content:space-between;gap:1rem;background:#f8fafc">
+                        display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.6rem 1rem;background:#f8fafc">
                 <span id="pam-scroll-hint" style="font-size:.82rem;color:#94a3b8">
                     ${t('policy_scroll_hint')}
                 </span>
-                <div style="display:flex;gap:8px">
+                <div style="display:flex;flex-wrap:wrap;gap:8px">
                     <button id="pam-decline-btn" class="btn" style="background:#e2e8f0;color:#1e293b">
                         ${t('policy_decline_btn')}
                     </button>
-                    <button id="pam-agree-btn" class="btn" disabled style="opacity:.45;cursor:not-allowed;white-space:nowrap">
+                    <button id="pam-agree-btn" class="btn" disabled style="opacity:.45;cursor:not-allowed">
                         ${t('policy_agree_btn_' + type)}
                     </button>
                 </div>
@@ -1333,7 +1470,7 @@ async function _showPolicyAgreementModal(type, version, onAccepted, opts = {}) {
         if (opts.preview) { window.fdCloseOverlay(overlay); showToast('Preview: nothing saved'); return; }
         agreeBtn.disabled = true;
         agreeBtn.textContent = t('policy_saving');
-        const _paDismiss = showSpinnerOverlay('Saving your agreement…', { minMs: 1000 });
+        const _paDismiss = showSpinnerOverlay(t('policy_saving'), { minMs: 1000 });
         try {
             await withMinDelay(apiCall('/api/v1/policy/accept', 'POST', { [type]: version }), 1000);
             _paDismiss();
@@ -1354,10 +1491,8 @@ async function _showPolicyAgreementModal(type, version, onAccepted, opts = {}) {
     const declineBtn = overlay.querySelector('#pam-decline-btn');
     declineBtn.addEventListener('click', () => {
         window.fdCloseOverlay(overlay);
-        if (opts.preview) { showMessage(t('policy_not_accepted'), t('policy_logout_msg')); return; }
-        showMessage(t('policy_not_accepted'),
-            t('policy_logout_msg'));
-        handleLogout();
+        // Not accepting must not lock anyone out of their own data
+        _showLeaveScreen(() => _showPolicyAgreementModal(type, version, onAccepted, opts), opts.preview);
     });
 
     // Language switch: reload document, reset scroll requirement
@@ -1576,6 +1711,9 @@ function _showAuthModal(initialView, ctx = {}) {
         glink: () => title(t('auth_google_link_title'), t('auth_google_link_lead', { email: ctx.email })) +
             form('fd-glink-form', _authField('glink-password', t('password'), 'password', 'current-password'), t('auth_google_link_btn')) +
             `<div style="text-align:center;margin-top:.7rem">${link('fd-auth-forgot', t('auth_forgot'))}</div>`,
+        recover: () => title(t('recover_title'), t('recover_lead', { date: _fmtDay(ctx.until) })) +
+            form('fd-recover-form', '', t('recover_btn')) +
+            `<div style="text-align:center;margin-top:.7rem">${link('fd-auth-back', t('auth_back_login'))}</div>`,
         gsignup: () => title(t('auth_google_new_title'), t('auth_google_new_lead', { email: ctx.email })) +
             form('fd-gsignup-form', names() +
                 `<p style="font-size:.78rem;line-height:1.5;color:#64748b;margin:0">${t('auth_policies_note')}</p>`,
@@ -1595,6 +1733,7 @@ function _showAuthModal(initialView, ctx = {}) {
     // Which field an error belongs to: it gets the focus and a red border
     const FIELD = { username: 'reg-username', nickname: 'reg-nickname', email: 'reg-email', password: 'reg-password' };
     function fail(err) {
+        if (err.code === 'deleted') { Object.assign(ctx, err.data); show('recover'); return; }
         say(_authErrorText(err));
         const m = /^(?:bad|taken)_(\w+)$/.exec(err.code || '');
         const input = (m && $(FIELD[m[1]])) || (err.code === 'bad_email' && $('forgot-email'));
@@ -1637,6 +1776,10 @@ function _showAuthModal(initialView, ctx = {}) {
         'fd-forgot-form': async () => {
             await apiCall('/auth/forgot', 'POST', { email: val('forgot-email') }, false);
             say(t('auth_forgot_sent', { email: val('forgot-email') }), true);
+        },
+        'fd-recover-form': async () => {
+            await apiCall('/auth/recover_send', 'POST', { ticket: ctx.ticket }, false);
+            say(t('recover_sent'), true);
         },
         'fd-glink-form': async () => {
             if (!kept['glink-password']) throw Object.assign(new Error(), { code: 'missing' });
@@ -1727,7 +1870,8 @@ function _handleGoogleReturn() {
         else if (d.next === 'link') open('glink', { ticket: d.ticket, email: d.email });
         else open('gsignup', { ticket: d.ticket, email: d.email,
                                values: { 'reg-username': d.username, 'reg-nickname': d.nickname } });
-    }).catch(err => open('login', { error: err.code || 'google_failed' })).finally(done);
+    }).catch(err => err.code === 'deleted' ? open('recover', err.data)
+        : open('login', { error: err.code || 'google_failed' })).finally(done);
     return true;
 }
 
@@ -1784,7 +1928,6 @@ function renderFileBrowserView() {
                         </button>
                         <button type="button" id="btn-folder-toggle" class="btn text-sm"
                             style="background:#0369a1;flex-shrink:0;padding:.45rem .75rem" title="${t('folder_mode')}">${t('folder_button')}</button>
-                        <label class="text-sm" style="flex-shrink:0;white-space:nowrap"><input type="checkbox" id="upload-protected" /> ${t('protected')}</label>
                         <button class="btn" id="btn-upload-submit" type="submit" style="flex-shrink:0;padding:.45rem .9rem">${t('upload')}</button>
                         <span id="upload-spinner" style="display:none;font-size:18px;animation:spin 0.8s linear infinite">⏳</span>
                         <button type="button" id="btn-show-queue"
@@ -2076,7 +2219,6 @@ function renderFileBrowserView() {
             }
 
             // Feed directly into the upload pipeline (same path as the form submit)
-            const isProtected = document.getElementById('upload-protected')?.checked || false;
             if (currentPath.startsWith('/cdn')) { showMessage(t('upload_title'), t('cdn_upload_unavailable')); return; }
             const ownerType   = 'user';
             const basePath    = currentPath.endsWith('/') ? currentPath : currentPath + '/';
@@ -2086,7 +2228,6 @@ function renderFileBrowserView() {
                 file,
                 destRel: basePath + rel,
                 ownerType,
-                isProtected,
             }));
 
             if (items.length === 1) {
@@ -2125,7 +2266,7 @@ function renderFileBrowserView() {
     })();
 
     // ── Upload queue state ──────────────────────────────────────────
-    // Holds { file, destRel, ownerType, isProtected } waiting to upload.
+    // Holds { file, destRel, ownerType } waiting to upload.
     window._uploadQueue = window._uploadQueue || [];
 
     function refreshQueueBtn() {
@@ -3088,7 +3229,7 @@ window.downloadFolderZip = async function(path) {
     const zipKey = '__zip__' + path;
     if (activeDownloads.has(zipKey)) { renderDownloadTray(); return; }
 
-    const folderName = path.split('/').filter(Boolean).pop() || 'download';
+    const folderName = path.split('/').filter(Boolean).pop() || 'FluxDrop';
     const filename   = folderName + '.zip';
     const metaUrl    = `${API_BASE_URL}/api/v1/zip_meta${path.split('/').map(encodeURIComponent).join('/')}`;
     const authHdr    = authToken ? { Authorization: `Bearer ${authToken}` } : {};
@@ -5869,7 +6010,6 @@ function getAllInterruptedUploads() {
  * @param {object} [opts]
  * @param {string} [opts.ownerType]       - 'user' (default) | 'share' | 'catbox'
  * @param {string} [opts.shareToken]      - required when ownerType === 'share'
- * @param {boolean} [opts.protected]      - mark upload as protected (user uploads only)
  * @param {string}  [opts.resumeToken]    - existing upload_token to resume
  * @param {number}  [opts.resumeFromChunk]- first chunk index to send when resuming
  * @param {number}  [opts.resumeChunkSize]- chunk size stored from original session
@@ -6209,6 +6349,7 @@ async function uploadChunked(file, destRel, opts = {}) {
         }
         if (!initRes.ok) {
             const err = await initRes.json().catch(() => ({}));
+            if (err.code === 'policy') { _onPolicyNeeded(); throw new Error(t('auth_err_policy')); }
             throw new Error(err.error || `Init failed: HTTP ${initRes.status}`);
         }
         const initData = await initRes.json();
@@ -6890,7 +7031,6 @@ async function handleUploadForm(e) {
     const fileInput = document.getElementById('upload-file');
     if (!fileInput.files.length) { showMessage(t('upload_title'), t('upload_no_file')); return; }
     const files = Array.from(fileInput.files);
-    const isProtected = document.getElementById('upload-protected').checked;
     // Uploading in the legacy CDN view went to CatBox (another folder), so
     // the file never appeared there. Off until the per-user public space.
     if (currentPath.startsWith('/cdn')) {
@@ -6919,7 +7059,7 @@ async function handleUploadForm(e) {
     const basePath = currentPath.endsWith('/') ? currentPath : currentPath + '/';
     const items = files.map(f => {
         const rel = f.webkitRelativePath || f.name;
-        return { file: f, destRel: basePath + rel, ownerType, isProtected };
+        return { file: f, destRel: basePath + rel, ownerType };
     });
 
     if (items.length === 1) {
@@ -7332,6 +7472,7 @@ function uploadFormData(endpoint, formData) {
         // ======================================================================
 // Take over a session the server just issued (password or Google login)
 function _applyLogin(data) {
+    _policyAsking = false;
     authToken = data.token;
     currentUsername = data.username;
     // A folder from the previous account's session (the URL survives a
@@ -7361,11 +7502,10 @@ function _applyLogin(data) {
 
 // ── Welcome screen shown once to new users after first login ─────────────
 function _showWelcomeScreen() {
-    // Defer until after policy modals (if any) are done
+    // Wait for the file browser: it appears once the policies are accepted
     const _tryShow = () => {
-        if (document.querySelector('[id^="pam-"]')?.closest('[style*="z-index:10001"]')) {
-            setTimeout(_tryShow, 400); return;
-        }
+        if (!authToken) return;
+        if (!document.getElementById('btn-refresh')) { setTimeout(_tryShow, 400); return; }
         _doShowWelcome();
     };
     setTimeout(_tryShow, 300);
@@ -7388,7 +7528,6 @@ function _doShowWelcome() {
         ['🔗', t('welcomer_card_lable5'), t('welcomer_card_desc5')],
         ['🗑', t('welcomer_card_lable6'), t('welcomer_card_desc6', { days: _lastKnownRetentionDays })],
         ['⬇', t('welcomer_card_lable7'), t('welcomer_card_desc7')],
-        ['🔒', t('welcomer_card_lable8'), t('welcomer_card_desc8')],
         ['👤', t('welcomer_card_lable9'), t('welcomer_card_desc9')],
         // The CDN folder is admin-only (see _cdn_admin_denied on the server)
         ...(isAdmin ? [['📡', t('welcomer_card_lable10'), t('welcomer_card_desc10')]] : []),
@@ -7464,16 +7603,21 @@ async function handleLogout() {
     } catch (error) {
         console.error("Logout failed on server, but logging out client-side anyway.", error);
     } finally {
-        authToken = null;
-        currentUsername = null;
-        isAdmin = false;
-        localStorage.removeItem('fluxdrop_token');
-        localStorage.removeItem('fluxdrop_is_admin');
-        localStorage.removeItem('fluxdrop_username');
-        localStorage.removeItem('fluxdrop_user_id');   // else the next account shows this avatar
-        _resetBrowsePath();   // the next account doesn't have this folder
-        renderApp();
+        _forgetSession();
     }
+}
+
+// Signed out on the server already (or the account is gone): drop it here too
+function _forgetSession() {
+    authToken = null;
+    currentUsername = null;
+    isAdmin = false;
+    localStorage.removeItem('fluxdrop_token');
+    localStorage.removeItem('fluxdrop_is_admin');
+    localStorage.removeItem('fluxdrop_username');
+    localStorage.removeItem('fluxdrop_user_id');   // else the next account shows this avatar
+    _resetBrowsePath();   // the next account doesn't have this folder
+    renderApp();
 }
 
         // ======================================================================
@@ -7956,6 +8100,19 @@ async function openProfilePanel() {
                     </label>
                 </div>
 
+                <hr style="border:none;border-top:1px solid var(--fd-border,#e2e8f0);margin:0">
+
+                <!-- Your data -->
+                <div>
+                    <div style="font-size:13px;font-weight:700;color:#374151;margin-bottom:10px;
+                                text-transform:uppercase;letter-spacing:.05em">${t('pp_your_data')}</div>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap">
+                        <button id="pp-dl-files" class="btn" style="padding:.5rem 1rem;font-size:13px" title="${escapeHtmlAttr(t('leave_files_hint'))}">${t('leave_files')}</button>
+                        <button id="pp-dl-data" class="btn" style="padding:.5rem 1rem;font-size:13px" title="${escapeHtmlAttr(t('leave_data_hint'))}">${t('leave_data')}</button>
+                        <button id="pp-delete-account" class="btn" style="padding:.5rem 1rem;font-size:13px;background:#dc2626">${t('leave_delete')}</button>
+                    </div>
+                </div>
+
                 <!-- Account info footer -->
                 <div id="pp-account-info" style="font-size:12px;color:#94a3b8;padding-bottom:4px">${_loadingHtml('0')}</div>
             </div>
@@ -8035,6 +8192,13 @@ async function openProfilePanel() {
             `<div style="color:#ef4444;font-size:13px">${t('pp_load_failed')}: ${escapeHtml(err.message)}</div>`;
         overlay.querySelector('#pp-account-info').innerHTML = '';
     }
+
+    overlay.querySelector('#pp-dl-files').addEventListener('click', () => {
+        window.fdCloseOverlay(overlay);          // progress is in the download tray
+        downloadFolderZip('/');
+    });
+    overlay.querySelector('#pp-dl-data').addEventListener('click', e => _downloadMyData(e.currentTarget));
+    overlay.querySelector('#pp-delete-account').addEventListener('click', _showDeleteAccountDialog);
 
     // Save profile info
     overlay.querySelector('#pp-save-profile').addEventListener('click', async () => {
@@ -8324,10 +8488,11 @@ async function _apLoadUsers() {
         const data = await apiCall('/api/v1/admin/users', 'GET');
         const users = data.users || [];
 
+        const active = users.filter(u => !u.deleted_until);
         const totalUsage = users.reduce((s, u) => s + (u.usage_bytes || 0), 0);
-        const adminCount = users.filter(u => u.is_admin).length;
+        const adminCount = active.filter(u => u.is_admin).length;
         if (statsBar) statsBar.innerHTML = [
-            `<span style="font-size:13px;color:#475569"><strong style="color:#1e293b">${users.length}</strong> ${t('admin_panel_user_count')}</span>`,
+            `<span style="font-size:13px;color:#475569"><strong style="color:#1e293b">${active.length}</strong> ${t('admin_panel_user_count')}</span>`,
             `<span style="font-size:13px;color:#475569"><strong style="color:#1e293b">${adminCount}</strong> ${t('admin_panel_admin_count')}</span>`,
             `<span style="font-size:13px;color:#475569">${t('admin_panel_used')} <strong style="color:#1e293b">${_apFmtBytes(totalUsage)}</strong></span>`,
         ].join('<span style="color:#cbd5e1;margin:0 4px">|</span>');
@@ -8349,6 +8514,9 @@ async function _apLoadUsers() {
 
         body.querySelectorAll('.ap-edit-btn').forEach(btn => {
             btn.addEventListener('click', () => _apOpenEditModal(+btn.dataset.id, users));
+        });
+        body.querySelectorAll('.ap-restore-btn').forEach(btn => {
+            btn.addEventListener('click', () => _apRestoreUser(+btn.dataset.id, btn.dataset.name));
         });
         body.querySelectorAll('.ap-del-btn').forEach(btn => {
             btn.addEventListener('click', () => _apDeleteUser(+btn.dataset.id, btn.dataset.name));
@@ -8599,6 +8767,8 @@ function _apRenderRow(u) {
             <div style="font-size:14px;font-weight:600;color:#1e293b">${adminBadge}${escapeHtml(u.username)}</div>
             <div style="font-size:11px;color:#94a3b8;margin-top:1px">${escapeHtml(u.nickname||'')} · ${escapeHtml(u.email||'')}</div>
             <div style="font-size:11px;color:#cbd5e1;margin-top:1px">${t('admin_row_id_joined', { id: u.id, date: (u.created_at||'').slice(0,10) })}</div>
+            ${u.deleted_until ? `<div style="font-size:11px;color:#dc2626;margin-top:1px">${escapeHtml(t(
+                u.deleted_by === 'self' ? 'admin_deleted_self' : 'admin_deleted_admin', { date: _fmtDay(u.deleted_until) }))}</div>` : ''}
         </div>
         <div>
             <div style="font-size:12px;color:#475569;margin-bottom:3px">${pending ? t('admin_usage_calculating') : _apFmtBytes(u.usage_bytes)}</div>
@@ -8611,11 +8781,13 @@ function _apRenderRow(u) {
                 ? `<div style="font-size:10px;color:#6366f1;margin-top:1px">${t('admin_panel_pinned_badge')}</div>`
                 : `<div style="font-size:10px;color:#94a3b8;margin-top:1px">${t('admin_panel_dynamic_quota')}</div>`}
         </div>
-        <div style="display:flex;gap:5px;justify-content:flex-end">
+        <div style="display:flex;gap:5px;justify-content:flex-end">${u.deleted_until ? `
+            <button class="ap-btn ap-restore-btn" data-id="${u.id}" data-name="${escapeHtmlAttr(u.username)}"
+                style="background:#16a34a;color:white">${t('admin_restore_button')}</button>` : `
             <button class="ap-btn ap-edit-btn" data-id="${u.id}"
                 style="background:#2563eb;color:white">${t('admin_panel_edit_button')}</button>
             <button class="ap-btn ap-del-btn" data-id="${u.id}" data-name="${escapeHtmlAttr(u.username)}"
-                style="background:#dc2626;color:white">${t('admin_panel_delete_button')}</button>
+                style="background:#dc2626;color:white">${t('admin_panel_delete_button')}</button>`}
         </div>
     </div>`;
 }
@@ -8733,6 +8905,17 @@ function _apOpenEditModal(userId, users) {
     });
 }
 
+async function _apRestoreUser(userId, username) {
+    if (!await showConfirmModal({ title: t('admin_restore_confirm', { name: username }),
+                                  message: t('admin_restore_note'), danger: false })) return;
+    try {
+        await apiCall(`/api/v1/admin/users/${userId}/restore`, 'POST', {});
+        await _apLoadUsers();
+    } catch (err) {
+        if (err.message !== 'SESSION_EXPIRED') showMessage(t('msg_error'), err.message);
+    }
+}
+
 async function _apDeleteUser(userId, username) {
     const full = t('admin_delete_confirm', { name: username });
     const [titleLine, ...rest] = full.split('\n\n');
@@ -8745,7 +8928,7 @@ async function _apDeleteUser(userId, username) {
         await apiCall(`/api/v1/admin/users/${userId}`, 'DELETE');
         await _apLoadUsers();
     } catch (err) {
-        if (err.message !== 'SESSION_EXPIRED') showMessage(t('admin_delete_failed'), err.message);
+        if (err.message !== 'SESSION_EXPIRED') showMessage(t('admin_delete_failed'), _authErrorText(err));
     }
 }
 

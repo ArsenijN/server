@@ -94,6 +94,10 @@ _ACTION_KEYS = {
                     'email_verify_btn', 'email_expires', 'email_why'),
     'reset':       ('email_reset_subject', 'email_reset_intro', 'email_reset_after',
                     'email_reset_btn', 'email_reset_expires', 'email_reset_why'),
+    'delete':      ('email_delete_subject', 'email_delete_intro', 'email_delete_after',
+                    'email_delete_btn', 'email_delete_expires', 'email_delete_why'),
+    'recover':     ('email_recover_subject', 'email_recover_intro', 'email_recover_after',
+                    'email_recover_btn', 'email_recover_expires', 'email_recover_why'),
     'emailchange': ('email_change_subject', 'email_change_intro', 'email_change_after',
                     'email_change_btn', 'email_change_expires', 'email_change_why'),
 }

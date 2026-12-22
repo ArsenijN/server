@@ -1,0 +1,12 @@
+[Unit]
+Description=FluxDrop backup to cold storage
+After=network-online.target remote-fs.target
+Wants=network-online.target
+OnFailure=fluxdrop-backup-failed.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/fluxdrop-backup
+TimeoutStartSec=1h
+Nice=10
+IOSchedulingClass=idle

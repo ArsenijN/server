@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly FluxDrop backup
+
+[Timer]
+OnCalendar=*-*-* 04:15
+RandomizedDelaySec=15min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -124,6 +124,11 @@ a dynamic chunk size based on the upload speed
   speed of an upload finished in the last 10 min, or else use 1 MB chunks
   (safe for the 90 s chunk timeout on a bad connection) -- tested
 - [ ] Check the upload concurrency behavior on weak connections
+- [ ] Set up the nightly backup on the server (`server/services/backup/README.md`:
+  key, share, install) and open the first backup once. Do this **before**
+  publishing the policies: the Privacy Policy says backups exist
+- [ ] Backups of the users' files (276 GB, 150k files on 2026-12-23): today there
+  are none, a dead data disk loses them. Needs a disk with room for them
 - [ ] Publish Privacy Policy and Terms of Service v0.1.0: set up
 `privacy@fluxdrop.me`, fill in `[CONTACT EMAIL]`, the email provider and the
 effective date, then bump `policies/versions.json`

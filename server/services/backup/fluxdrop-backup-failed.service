@@ -1,0 +1,9 @@
+[Unit]
+Description=Tell the operator that the FluxDrop backup failed
+After=network-online.target
+
+[Service]
+Type=oneshot
+# install.sh puts SITE_USER here
+User=@SITE_USER@
+ExecStart=/usr/local/sbin/fluxdrop-backup-alert

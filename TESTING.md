@@ -35,6 +35,12 @@ Needs `./build.sh`, sync and a backend restart.
 - [ ] After a backend restart, the next day's bar doesn't turn yellow for a
   normal restart (only silences over ~11 minutes count)
 
+## Backups (after setting them up on the server)
+`tests/local/backup_flow.py` covers making, refusing, expiring and opening.
+- [ ] The first backup opens with the key from the external drive
+- [ ] `fluxdrop-backup-alert --test` arrives in your inbox
+- [ ] The morning after: a new file on the share, made around 04:15
+
 ## Accounts (after the next deploy; needs a real inbox)
 `tests/local/auth_flow.py`, `account_flow.py` (server) and `ui_auth.mjs`
 (Firefox) cover the logic with captured emails and a fake Google. They can run at

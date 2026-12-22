@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# fluxdrop-backup - nightly encrypted backup of FluxDrop to cold storage (e.g. an SMB share).
+# Installed to /usr/local/sbin by install.sh, run by fluxdrop-backup.timer.
+# Settings: /etc/fluxdrop-backup.env (see fluxdrop-backup.env.sample).
+#
+# One backup is one file, fluxdrop-<date>-<time>.tar.zst.gpg, holding:
+#   fluxdrop_users.db   consistent snapshot (SQLite online backup, safe while the site runs)
+#   secrets.tar         Web/secrets without the database and caches
+#   files.tsv           list of the stored files: path, size, modification time
+#   VERSION             FluxDrop version the snapshot belongs to
+# The users' files themselves are NOT in it.
+#
+# It is encrypted to a public key. The private key is not on this server, so nobody can open
+# the backups from here or from the share; see README.md for restoring.
+set -euo pipefail
+umask 077
+
+ENV_FILE="${FLUXDROP_BACKUP_ENV:-/etc/fluxdrop-backup.env}"     # overridable for testing
+# shellcheck disable=SC1090
+. "$ENV_FILE"
+: "${SITE_DIR:?not set in $ENV_FILE}" "${SITE_USER:?not set in $ENV_FILE}"
+: "${FILES_ROOT:?not set in $ENV_FILE}" "${BACKUP_DIR:?not set in $ENV_FILE}"
+PUBKEY="${BACKUP_PUBKEY:-/etc/fluxdrop-backup.pub.asc}"
+DB="${DB_FILE:-$SITE_DIR/Web/secrets/fluxdrop_users.db}"
+KEEP_DAILY="${KEEP_DAILY_DAYS:-14}"       # every backup this many days,
+KEEP_WEEKLY="${KEEP_WEEKLY_DAYS:-35}"     # then Sunday's only. The Privacy Policy states this limit.
+
+fail() { echo "ERROR: $*" >&2; exit 1; }
+
+# Everything that reads the site runs as the site's user: root opening the live database could
+# leave root-owned -wal/-shm files behind, and the site could then no longer write to it.
+as_site() {
+    if [ "$(id -u)" -eq 0 ]; then runuser -u "$SITE_USER" -- "$@"; else "$@"; fi
+}
+
+[ -r "$PUBKEY" ] || fail "no public key at $PUBKEY"
+[ -f "$DB" ] || fail "no database at $DB"
+[ -d "$FILES_ROOT" ] || fail "$FILES_ROOT does not exist (data disk not mounted?)"
+ls "$BACKUP_DIR/." >/dev/null || fail "$BACKUP_DIR is not reachable (cold storage not mounted?)"
+# An unmounted share leaves an empty mount point on a local disk: refuse to back up onto it.
+for d in / "$SITE_DIR" "$FILES_ROOT"; do
+    [ "$(stat -c %d "$BACKUP_DIR")" != "$(stat -c %d "$d")" ] ||
+        fail "$BACKUP_DIR is on the same filesystem as $d (cold storage not mounted?)"
+done
+
+work="$(as_site mktemp -d "${TMPDIR:-/var/tmp}/fluxdrop-backup.XXXXXXXX")"
+out="$(mktemp -d "${TMPDIR:-/var/tmp}/fluxdrop-backup-out.XXXXXXXX")"
+part=""
+cleanup() {
+    rm -rf -- "$work" "$out"
+    if [ -n "$part" ]; then rm -f -- "$part"; fi
+}
+trap cleanup EXIT
+
+as_site sqlite3 -readonly "$DB" ".timeout 30000" ".backup '$work/fluxdrop_users.db'"
+check="$(as_site sqlite3 "$work/fluxdrop_users.db" 'PRAGMA integrity_check' | head -5)"
+[ "$check" = ok ] || fail "the database snapshot is damaged: $check"
+users="$(as_site sqlite3 "$work/fluxdrop_users.db" 'SELECT count(*) FROM users')"
+[ "$users" -gt 0 ] || fail "the database snapshot has no users"
+
+secrets="$SITE_DIR/Web/secrets"
+as_site tar -C "$(dirname "$secrets")" -cf "$work/secrets.tar" \
+    --exclude='*.db' --exclude='*.db-wal' --exclude='*.db-shm' \
+    --exclude=CDN_uploads --exclude=archive_tree_cache "$(basename "$secrets")"
+as_site cp "$SITE_DIR/Web/VERSION" "$work/VERSION"
+# Files come and go while find runs; that alone must not fail the backup.
+as_site sh -c 'find "$1" -name lost+found -prune -o -type f -printf "%P\t%s\t%T@\n" >"$2" || true' \
+    sh "$FILES_ROOT" "$work/files.tsv"
+
+name="fluxdrop-$(date +%Y%m%d-%H%M%S).tar.zst.gpg"
+mkdir -m 700 "$out/gnupg"
+tar -C "$work" --owner=0 --group=0 -cf - VERSION fluxdrop_users.db secrets.tar files.tsv |
+    zstd -q -10 |
+    gpg --homedir "$out/gnupg" --batch --quiet --no-autostart --trust-model always \
+        --compress-algo none --recipient-file "$PUBKEY" --encrypt -o "$out/$name"
+sum="$(sha256sum <"$out/$name" | cut -d' ' -f1)"
+
+# Copy under a temporary name, read it back, and only then give it its final name.
+part="$BACKUP_DIR/$name.part"
+cp -- "$out/$name" "$part"
+sync -- "$part"
+copied="$(dd if="$part" iflag=nocache bs=1M status=none | sha256sum | cut -d' ' -f1)"
+[ "$sum" = "$copied" ] || fail "the copy in $BACKUP_DIR does not match what was written"
+mv -- "$part" "$BACKUP_DIR/$name"
+part=""
+
+# Old backups go only after a new one is safely stored, so a broken job never empties the share.
+now="$(date +%s)"
+for f in "$BACKUP_DIR"/fluxdrop-????????-??????.tar.zst.gpg; do
+    [ "$(basename "$f")" != "$name" ] || continue
+    day="$(basename "$f" | cut -c10-17)"
+    when="$(date -d "$day" +%s 2>/dev/null)" || continue
+    age=$(( (now - when) / 86400 ))
+    if [ "$age" -le "$KEEP_DAILY" ]; then continue; fi
+    if [ "$age" -le "$KEEP_WEEKLY" ] && [ "$(date -d "$day" +%u)" = 7 ]; then continue; fi
+    rm -f -- "$f"
+done
+
+echo "backup ok: $name, $(stat -c %s "$BACKUP_DIR/$name") bytes, $users users," \
+     "$(wc -l <"$work/files.tsv") files listed;" \
+     "$(find "$BACKUP_DIR" -maxdepth 1 -name 'fluxdrop-*.gpg' | wc -l) backups kept"

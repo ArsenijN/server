@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# fluxdrop-backup-key - make the key pair for the backups. Run it on your own computer, NOT on
+# the server:
+#
+#   ./fluxdrop-backup-key /path/on/external/drive [/second/place ...]
+#
+# Every folder given gets fluxdrop-backup-PRIVATE.asc; the public key, the only part the server
+# needs, is written to ./fluxdrop-backup.pub.asc. gpg asks for a passphrase: write it down away
+# from the drive. Without the private key and its passphrase, no backup can ever be opened.
+set -euo pipefail
+umask 077
+[ $# -ge 1 ] || { sed -n '2,10s/^# \{0,1\}//p' "$0"; exit 2; }
+pub="$PWD/fluxdrop-backup.pub.asc"
+[ ! -e "$pub" ] || { echo "ERROR: $pub already exists" >&2; exit 1; }
+for d in "$@"; do
+    [ -d "$d" ] || { echo "ERROR: $d is not a folder" >&2; exit 1; }
+    [ ! -e "$d/fluxdrop-backup-PRIVATE.asc" ] || { echo "ERROR: $d already has a key" >&2; exit 1; }
+done
+home="$(mktemp -d)"
+trap 'gpgconf --homedir "$home" --kill all 2>/dev/null || true; rm -rf -- "$home"' EXIT
+extra=()     # FLUXDROP_KEY_PASSPHRASE is for tests; normally gpg asks
+if [ -n "${FLUXDROP_KEY_PASSPHRASE+x}" ]; then
+    extra=(--batch --pinentry-mode loopback --passphrase "$FLUXDROP_KEY_PASSPHRASE")
+fi
+GPG_TTY="$(tty || true)"; export GPG_TTY
+gpg --homedir "$home" --quiet "${extra[@]}" --quick-generate-key "FluxDrop backup" rsa4096 encrypt never
+gpg --homedir "$home" --armor --export >"$pub"
+gpg --homedir "$home" "${extra[@]}" --armor --export-secret-keys >"$home/private.asc"
+grep -q 'BEGIN PGP PRIVATE KEY' "$home/private.asc" || { echo "ERROR: export failed" >&2; rm -f "$pub"; exit 1; }
+for d in "$@"; do
+    cp -- "$home/private.asc" "$d/fluxdrop-backup-PRIVATE.asc"
+    sync -- "$d/fluxdrop-backup-PRIVATE.asc"
+    cmp -- "$home/private.asc" "$d/fluxdrop-backup-PRIVATE.asc"
+    echo "private key: $d/fluxdrop-backup-PRIVATE.asc"
+done
+echo "public key:  $pub"

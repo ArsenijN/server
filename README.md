@@ -1,4 +1,4 @@
-# FluxDrop & server `v0.22.0.63`
+# FluxDrop & server `v0.22.0.64`
 Self-hosted file hosting (FluxDrop) plus the rest of my home server, in one
 repo. Anyone can use it.
 
@@ -548,6 +548,9 @@ Short version:
 - **Services:** edit `User=`, `WorkingDirectory=` and `ExecStart=` in
   `server/services/webserver-*.service`, copy them to `/etc/systemd/system/`
   and enable them.
+- **Backups:** `server/services/backup/` makes a nightly encrypted copy of the
+  database, secrets and file list on a network share (not of the users' files).
+  Setup and restore steps are in its [README](./server/services/backup/README.md).
 - Check `https://<your-domain>/status` — it also shows the deployed version.
 
 ---

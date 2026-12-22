@@ -31,6 +31,7 @@ server/
     build_locale_bundle.py, check_locales.py
   TestWeb/                       build OUTPUT served as the site (don't edit)
   services/                      systemd units (+ webserver-https drop-in)
+    backup/                      nightly encrypted backup: scripts, timer, restore steps
 ```
 
 ## Request flow

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# fluxdrop-backup-open - decrypt a backup into a new folder and check it. Changes nothing else.
+#
+#   ./fluxdrop-backup-open BACKUP.tar.zst.gpg fluxdrop-backup-PRIVATE.asc OUTPUT_FOLDER
+#
+# Run it where the private key is (your own computer), now and then as a test too: a backup
+# that was never opened is only a hope.
+set -euo pipefail
+umask 077
+[ $# -eq 3 ] || { sed -n '2,8s/^# \{0,1\}//p' "$0"; exit 2; }
+file="$1" key="$2" dest="$3"
+[ ! -e "$dest" ] || { echo "ERROR: $dest already exists" >&2; exit 1; }
+home="$(mktemp -d)"
+trap 'gpgconf --homedir "$home" --kill all 2>/dev/null || true; rm -rf -- "$home"' EXIT
+extra=()     # FLUXDROP_KEY_PASSPHRASE is for tests; normally gpg asks
+if [ -n "${FLUXDROP_KEY_PASSPHRASE+x}" ]; then
+    extra=(--pinentry-mode loopback --passphrase "$FLUXDROP_KEY_PASSPHRASE")
+fi
+GPG_TTY="$(tty || true)"; export GPG_TTY
+gpg --homedir "$home" --batch --quiet "${extra[@]}" --import "$key"
+# To a file first: unpacked data must never be trusted before gpg has checked all of it.
+gpg --homedir "$home" --quiet "${extra[@]}" --output "$home/plain.tar.zst" --decrypt "$file"
+mkdir -- "$dest"
+zstd -dcq "$home/plain.tar.zst" | tar -C "$dest" -xf -
+check="$(sqlite3 "$dest/fluxdrop_users.db" 'PRAGMA integrity_check' | head -5)"
+[ "$check" = ok ] || { echo "ERROR: the database is damaged: $check" >&2; exit 1; }
+tar -tf "$dest/secrets.tar" >/dev/null
+echo "backup is good: FluxDrop $(cat "$dest/VERSION")," \
+     "$(sqlite3 "$dest/fluxdrop_users.db" 'SELECT count(*) FROM users') users," \
+     "$(wc -l <"$dest/files.tsv") files listed, unpacked to $dest"
+echo "It holds personal data and passwords: delete the folder when you are done."
